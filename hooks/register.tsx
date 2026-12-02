@@ -1120,15 +1120,15 @@ export const register: Register = on => {
               </Box>
               {pendingRemove === one.sessionId && (
                 <Box flexDirection="row" gap={1} alignItems="center" paddingX={1}>
-                  {/* 桌面版按钮没有尺寸设定:用小号字,别比卡片里的字大一截 */}
+                  {/* 桌面版按钮没有尺寸设定:只有主按钮带框,字都用最小一档;其余去掉框 */}
                   <Button key={`off-hide-${one.sessionId}`} label="只收起卡片" variant="primary" onPress={() => hideCard($, one.sessionId)}>
-                    <Text size="footnote">只收起卡片</Text>
+                    <Text size="caption">只收起卡片</Text>
                   </Button>
-                  <Button key={`off-drop-${one.sessionId}`} label="连部门一起删" onPress={() => removeDepartment($, one.sessionId, one.name)}>
-                    <Text size="footnote">连部门一起删</Text>
+                  <Button key={`off-drop-${one.sessionId}`} label="连部门一起删" plain dimColor onPress={() => removeDepartment($, one.sessionId, one.name)}>
+                    <Text size="caption">连部门一起删</Text>
                   </Button>
                   <Button key={`off-cancel-${one.sessionId}`} label="取消" plain dimColor onPress={() => update($, removing, () => '')}>
-                    <Text size="footnote">取消</Text>
+                    <Text size="caption">取消</Text>
                   </Button>
                 </Box>
               )}
@@ -1166,10 +1166,10 @@ export const register: Register = on => {
               {pendingClose === item.id && (
                 <Box flexDirection="row" gap={1} alignItems="center" paddingX={1}>
                   <Button key={`close-ok-${item.id}`} label="关掉，不做了" variant="primary" onPress={() => closeHandoff($, item.id)}>
-                    <Text size="footnote">关掉，不做了</Text>
+                    <Text size="caption">关掉，不做了</Text>
                   </Button>
                   <Button key={`close-cancel-${item.id}`} label="取消" plain dimColor onPress={() => update($, closing, () => '')}>
-                    <Text size="footnote">取消</Text>
+                    <Text size="caption">取消</Text>
                   </Button>
                 </Box>
               )}
