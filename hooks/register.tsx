@@ -39,6 +39,8 @@ const stale = atom({ plugin: 'team-hub', key: 'stale' } as const, false)
 const doneSeen = atom({ plugin: 'team-hub', key: 'doneSeen' } as const, {} as Record<string, number>)
 // 正在问「只收起卡片 / 连部门一起删」的那张离线卡片(窗口的会话编号)
 const removing = atom({ plugin: 'team-hub', key: 'removing' } as const, '')
+// 正在问「关掉这条交接」的那一条(还在等 / 已接手的;部门窗口关了没人做时用)
+const closing = atom({ plugin: 'team-hub', key: 'closing' } as const, '')
 // 好几条交接在等时,合成卡片展开成逐条处理了没有(默认收起)
 const batchOpen = atom({ plugin: 'team-hub', key: 'batchOpen' } as const, false)
 // 没选部门的窗口 = 任务窗口:名字取老板交代的第一句
@@ -437,6 +439,17 @@ const clearHandoff = async ($: EngineInterface, item: HubHandoff) => {
   // 只清已经结束的;还在进行的不给清
   if (!saved || !ENDED.includes(saved.status)) return
   await saveHandoff($, { ...saved, clearedAt: now })
+}
+
+// 还没做完的交接,老板在面板上关掉(收件的部门窗口关了、或者不做了):记成撤回,马上从队列拿掉,收件那边也不再提醒
+const closeHandoff = async ($: EngineInterface, id: string) => {
+  const now = Date.now()
+  const saved = (await loadHandoffs($)).find(one => one.id === id)
+  if (saved && !ENDED.includes(saved.status)) {
+    await saveHandoff($, { ...saved, status: 'withdrawn', note: saved.note ?? '老板在指挥台关掉了', updatedAt: now, clearedAt: now })
+    $.ui.toast(`已关掉:${clip(saved.title, 30)}`)
+  }
+  await update($, closing, () => '')
 }
 
 // 每 5 秒:有新交接弹一次提醒;结束超过 1 小时的记下清掉的时间(文件留着当存档)
@@ -977,6 +990,7 @@ export const register: Register = on => {
     const byAge = [...waiting].sort((a, b) => a.createdAt - b.createdAt)
     // × 只给已经结束的(完成 / 退回):点了马上清掉
     const canClear = (item: HubHandoff) => ENDED.includes(item.status)
+    const pendingClose = await read($, closing)
     // 进行中的任务:任务窗口交出去、还有没做完的,一个任务一行;全做完就不列
     const taskRows = [...new Set(handoffs.filter(one => one.fromTask).map(one => one.fromSession))]
       .map(session => {
@@ -1128,15 +1142,26 @@ export const register: Register = on => {
           <Svg source={sectionSvg('交接队列', open)} alt={`交接队列 ${open} 条未了结`} />
           {shown.length === 0 && <Svg source={emptyQueueSvg()} alt="还没有交接" />}
           {shown.map(item => (
-            <Box key={`q-${item.id}`} flexDirection="row" alignItems="center" gap={1} marginBottom={1}>
-              <Svg
-                source={handoffRowSvg(item, isMine(item, self), ago(item.updatedAt), W - 36)}
-                alt={`${item.from} 交接给 ${item.to}:${item.title}`}
-              />
-              {canClear(item) ? (
-                <Button key={`x-${item.id}`} plain label="×" onPress={() => clearHandoff($, item)} />
-              ) : (
-                ''
+            <Box key={`q-${item.id}`} flexDirection="column" marginBottom={1}>
+              <Box flexDirection="row" alignItems="center" gap={1}>
+                <Svg
+                  source={handoffRowSvg(item, isMine(item, self), ago(item.updatedAt), W - 36)}
+                  alt={`${item.from} 交接给 ${item.to}:${item.title}`}
+                />
+                <Button
+                  key={`x-${item.id}`}
+                  plain
+                  label="×"
+                  onPress={() => (canClear(item) ? clearHandoff($, item) : update($, closing, () => item.id))}
+                />
+              </Box>
+              {pendingClose === item.id && (
+                <Box flexDirection="row" gap={1} alignItems="center" paddingX={1}>
+                  <Button key={`close-ok-${item.id}`} variant="primary" onPress={() => closeHandoff($, item.id)}>
+                    关掉，不做了
+                  </Button>
+                  <Button key={`close-cancel-${item.id}`} plain dimColor label="取消" onPress={() => update($, closing, () => '')} />
+                </Box>
               )}
             </Box>
           ))}
@@ -1221,11 +1246,12 @@ export const register: Register = on => {
             <Text>
               {item.from} → {item.to}:{item.title}
             </Text>
-            {canClear(item) ? (
-              <Button key={`x-${item.id}`} plain label="×" onPress={() => clearHandoff($, item)} />
-            ) : (
-              ''
-            )}
+            <Button
+              key={`x-${item.id}`}
+              plain
+              label={canClear(item) ? '×' : '关掉'}
+              onPress={() => (canClear(item) ? clearHandoff($, item) : closeHandoff($, item.id))}
+            />
           </Box>
         ))}
       </Box>

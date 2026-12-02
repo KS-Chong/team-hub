@@ -212,7 +212,7 @@ test('额度:标题下两条小量条,重置时间只在提示里;超过 80% 时
   await band.unmount()
 })
 
-test('交接:写进队列;收件窗口按「接手」才提交指令;结束的可以 × 掉,1 小时后自动消失;还在进行的没有 ×', async ($, on) => {
+test('交接:写进队列;收件窗口按「接手」才提交指令;结束的可以 × 掉,1 小时后自动消失;还在进行的 × 要确认,记成撤回', async ($, on) => {
   const disk = setup(on, { departments: { 'SQL 数据部门': '数据', 代码部门: '页面' } })
   disk.status('sess-code', { name: '代码部门' })
   disk.status('sess-sql', { name: 'SQL 数据部门' })
@@ -235,8 +235,17 @@ test('交接:写进队列;收件窗口按「接手」才提交指令;结束的�
   expect(svg).toContain('标题 H-done')
   expect(svg).not.toContain('标题 H-old')
   expect(await pane.find({ key: 'x-H-done' })).toBeDefined()
-  expect(await pane.find({ key: `x-${sentId}` })).toBeUndefined()
-  expect(await pane.find({ key: 'x-H-others' })).toBeUndefined()
+  // 还没做完的也有 ×:先问一句,按「关掉，不做了」才记成撤回并拿掉
+  await pane.press({ key: 'x-H-others' } as any)
+  expect(disk.queued('H-others').status).toBe('waiting')
+  await pane.press({ key: 'close-cancel-H-others' } as any)
+  expect(await pane.find({ key: 'close-ok-H-others' })).toBeUndefined()
+  await pane.press({ key: 'x-H-others' } as any)
+  await pane.press({ key: 'close-ok-H-others' } as any)
+  expect(disk.queued('H-others')).toMatchObject({ status: 'withdrawn' })
+  expect(disk.queued('H-others').clearedAt).toBeGreaterThan(0)
+  expect(svgOf(await pane.drawn())).not.toContain('标题 H-others')
+  expect(disk.queued(sentId).status).toBe('waiting')
 
   await pane.press({ key: 'x-H-done' } as any)
   expect(disk.queued('H-done').clearedAt).toBeGreaterThan(0)
@@ -247,7 +256,8 @@ test('交接:写进队列;收件窗口按「接手」才提交指令;结束的�
   expect(disk.prompts[0]).toContain('【接手交接 H-in】来自 SQL 数据部门:字段表')
   await pane.unmount()
 
-  const notMine = await $.tool.call({ tool: 'mcp__team-hub__handoff_done', id: 'H-others' } as any)
+  disk.handoff('H-others2', { status: 'waiting' })
+  const notMine = await $.tool.call({ tool: 'mcp__team-hub__handoff_done', id: 'H-others2' } as any)
   expect(JSON.stringify(notMine)).toContain('不是交给这个窗口的')
   await $.tool.call({ tool: 'mcp__team-hub__handoff_done', id: 'H-in', note: '做完了' } as any)
   expect(disk.queued('H-in').status).toBe('done')

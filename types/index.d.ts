@@ -86,6 +86,7 @@ declare module 'claude-code' {
       stale: boolean
       doneSeen: Record<string, number>
       removing: string
+      closing: string
       batchOpen: boolean
       taskLabel: string
       replied: string[]
