@@ -1014,7 +1014,9 @@ export const register: Register = on => {
         <Box flexDirection="column" paddingX={1} paddingY={1}>
           {!self.name && (
             <Box key="join" flexDirection="row" gap={1} alignItems="center" paddingX={1} marginBottom={1}>
-              <Text dimColor>这是任务窗口,不用加入也能交接。要长期当一个部门:</Text>
+              <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                <Text dimColor size="caption">任务窗口,不用加入也能交接。要长期当部门:</Text>
+              </Box>
               <Select
                 key="pane-join"
                 label="设为部门"
