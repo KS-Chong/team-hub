@@ -1120,13 +1120,16 @@ export const register: Register = on => {
               </Box>
               {pendingRemove === one.sessionId && (
                 <Box flexDirection="row" gap={1} alignItems="center" paddingX={1}>
-                  <Button key={`off-hide-${one.sessionId}`} variant="primary" onPress={() => hideCard($, one.sessionId)}>
-                    只收起卡片
+                  {/* 桌面版按钮没有尺寸设定:用小号字,别比卡片里的字大一截 */}
+                  <Button key={`off-hide-${one.sessionId}`} label="只收起卡片" variant="primary" onPress={() => hideCard($, one.sessionId)}>
+                    <Text size="footnote">只收起卡片</Text>
                   </Button>
-                  <Button key={`off-drop-${one.sessionId}`} onPress={() => removeDepartment($, one.sessionId, one.name)}>
-                    连部门一起删
+                  <Button key={`off-drop-${one.sessionId}`} label="连部门一起删" onPress={() => removeDepartment($, one.sessionId, one.name)}>
+                    <Text size="footnote">连部门一起删</Text>
                   </Button>
-                  <Button key={`off-cancel-${one.sessionId}`} plain dimColor label="取消" onPress={() => update($, removing, () => '')} />
+                  <Button key={`off-cancel-${one.sessionId}`} label="取消" plain dimColor onPress={() => update($, removing, () => '')}>
+                    <Text size="footnote">取消</Text>
+                  </Button>
                 </Box>
               )}
             </Box>
@@ -1162,10 +1165,12 @@ export const register: Register = on => {
               </Box>
               {pendingClose === item.id && (
                 <Box flexDirection="row" gap={1} alignItems="center" paddingX={1}>
-                  <Button key={`close-ok-${item.id}`} variant="primary" onPress={() => closeHandoff($, item.id)}>
-                    关掉，不做了
+                  <Button key={`close-ok-${item.id}`} label="关掉，不做了" variant="primary" onPress={() => closeHandoff($, item.id)}>
+                    <Text size="footnote">关掉，不做了</Text>
                   </Button>
-                  <Button key={`close-cancel-${item.id}`} plain dimColor label="取消" onPress={() => update($, closing, () => '')} />
+                  <Button key={`close-cancel-${item.id}`} label="取消" plain dimColor onPress={() => update($, closing, () => '')}>
+                    <Text size="footnote">取消</Text>
+                  </Button>
                 </Box>
               )}
             </Box>
