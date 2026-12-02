@@ -120,7 +120,7 @@ test('加入指挥台:下拉选已有部门就接替那张卡片;新部门把 /h
   disk.status('sess-old', { name: '代码部门', seen: Date.now() - 20 * 60000, at: Date.now() - 20 * 60000 })
 
   const band = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'AbovePrompt', props: BAND })
-  expect(await band.find({ text: '加入 proj 指挥台' })).toBeDefined()
+  expect(await band.find({ text: '任务窗口 · 不用加入也能交接给部门' })).toBeDefined()
   await band.select({ key: 'hub-join', value: '__new__' } as any)
   expect(disk.filled[0]).toBe('/hub-name 部门名称 | 一句话分工')
   await band.select({ key: 'hub-join', value: '代码部门' } as any)
@@ -138,11 +138,11 @@ test('加入指挥台:下拉选已有部门就接替那张卡片;新部门把 /h
   expect(JSON.parse(disk.files.get(`${BOARD}/board.json`) ?? '{}').departments['设计部门']).toEqual({ duty: '设计稿' })
 })
 
-test('协作规矩由插件自带:选了部门的窗口系统提示里多一段,列出各部门分工和手上没完成的交接', async ($, on) => {
+test('协作规矩由插件自带:没选部门是任务窗口的规矩,选了部门换成部门的,列出各部门分工和手上没完成的交接', async ($, on) => {
   ;(globalThis as any).__disk = setup(on, { departments: { 'SQL 数据部门': '数据层、同步', 代码部门: '页面' } })
   on('prompt.compose', () => ({ sections: [{ id: 'base', text: 'base', scope: 'shared' }] }) as any)
   const before = await $.prompt.compose(COMPOSE)
-  expect(JSON.stringify(before)).not.toContain('team-hub')
+  expect(JSON.stringify(before)).toContain('你是任务窗口')
   await $.command.run({ command: 'hub-name', args: '代码部门' } as any)
   const after = (await $.prompt.compose(COMPOSE)) as any
   const section = after.sections.find((one: any) => one.id === 'team-hub')
@@ -277,7 +277,7 @@ test('开在 worktree 里的新窗口:算回主项目,用同一块看板', async
   const disk = setup(on, { root: WT, departments: { 代码部门: '页面' } })
   disk.files.set(`${WT}/.git`, `gitdir: ${ROOT}/.git/worktrees/hub-1234`)
   const band = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'AbovePrompt', props: BAND })
-  expect(await band.find({ text: '加入 proj 指挥台' })).toBeDefined()
+  expect(await band.find({ text: '任务窗口 · 不用加入也能交接给部门' })).toBeDefined()
   await band.select({ key: 'hub-join', value: '代码部门' } as any)
   expect(disk.mine()).toMatchObject({ name: '代码部门' })
   expect([...disk.files.keys()].some(p => p.includes('worktrees-hub-1234'))).toBe(false)
@@ -443,4 +443,54 @@ test('重新加载以后,旧版留下的「已更新」提醒要自己消失;提
   const fresh = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'AbovePrompt', props: BAND })
   expect(await fresh.find({ text: /指挥台已更新/ })).toBeUndefined()
   await fresh.unmount()
+})
+
+test('任务窗口:不选部门也能交接,名字取第一句;部门做完只弹提醒,老板说话后提醒消失,结果写进系统提示', async ($, on) => {
+  const clock = mock.clock(on, { now: Date.now() })
+  const disk = setup(on, { departments: { 代码部门: '页面', 'SQL 数据部门': '数据' } })
+  on('prompt.compose', () => ({ sections: [{ id: 'base', text: 'base', scope: 'shared' }] }) as any)
+  disk.status('sess-code', { name: '代码部门' })
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as any)
+  await $.prompt.submit({ text: '加一张 Gross margin 的指标卡片\n细节如下' } as any)
+
+  const sent = await $.tool.call({ tool: 'mcp__team-hub__handoff', to: '代码部门', title: '加指标卡', body: '见下' } as any)
+  expect(JSON.stringify(sent)).toContain('收件:代码部门')
+  const path = [...disk.files.keys()].find(p => p.startsWith(`${QUEUE}/`))!
+  const id = path.slice(QUEUE.length + 1, -5)
+  expect(disk.queued(id)).toMatchObject({ from: '任务 · 加一张 Gross margin 的指标卡…', fromSession: ME, fromTask: true })
+  // 任务窗口不写状态卡片
+  expect(disk.files.has(`${DIR}/${ME}.json`)).toBe(false)
+
+  const pane = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'Pane', requestId: 'team-hub', props: PANE_PROPS })
+  expect(svgOf(await pane.drawn())).toContain('进行中的任务')
+  expect(await pane.find({ text: /0\/1 做完 · 代码部门等接手/ })).toBeDefined()
+  await pane.unmount()
+
+  const running = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'AbovePrompt', props: BAND })
+  expect(await running.find({ text: '任务窗口 · 交出去 1 条在进行' })).toBeDefined()
+  await running.unmount()
+
+  // 代码部门做完:只弹提醒,不自己送指令
+  disk.files.set(path, JSON.stringify({ ...disk.queued(id), status: 'done', note: '卡片已加,测试通过', updatedAt: Date.now() }))
+  const before = disk.prompts.length
+  await clock.advance(5000)
+  expect(disk.toasts.some(t => t.startsWith('代码部门 做完了「加指标卡」:卡片已加,测试通过'))).toBe(true)
+  expect(disk.notices.some(n => n.startsWith('任务 · 加一张 Gross margin 的指标卡… 有结果了|'))).toBe(true)
+  expect(disk.prompts.length).toBe(before)
+  await clock.advance(5000)
+  expect(disk.toasts.filter(t => t.includes('做完了「加指标卡」')).length).toBe(1)
+
+  const back = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'AbovePrompt', props: BAND })
+  expect(await back.find({ text: '代码部门 做完了 · 说「继续」接着做' })).toBeDefined()
+  await back.unmount()
+
+  const section = ((await $.prompt.compose(COMPOSE)) as any).sections.find((one: any) => one.id === 'team-hub').text
+  expect(section).toContain('你是任务窗口「任务 · 加一张 Gross margin 的指标卡…」')
+  expect(section).toContain('小改动你可以自己顺手做')
+  expect(section).toContain(`${id} → 代码部门「加指标卡」:做完了。对方说:卡片已加,测试通过`)
+
+  await $.prompt.submit({ text: '继续' } as any)
+  const after = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'AbovePrompt', props: BAND })
+  expect(await after.find({ text: /说「继续」/ })).toBeUndefined()
+  await after.unmount()
 })

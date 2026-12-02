@@ -58,7 +58,7 @@ export const findDepartment = (all: HubStatus[], me: string, to: string) => {
 // 只拼出一条交接,写文件由调用方做
 export const buildHandoff = (
   all: HubStatus[],
-  me: { sessionId: string; name: string },
+  me: { sessionId: string; name: string; isTask?: boolean },
   input: { to?: unknown; title?: unknown; body?: unknown },
   duties: Record<string, string> = {},
 ): { text: string; item?: HubHandoff } => {
@@ -86,10 +86,11 @@ export const buildHandoff = (
     status: 'waiting',
     createdAt: now,
     updatedAt: now,
+    ...(me.isTask ? { fromTask: true } : {}),
   }
   return {
     item,
-    text: `已写入交接 ${item.id},收件:${item.to}。对方窗口会弹提醒,老板在那边按「接手」后才会开始做;现在还没有人开始做。`,
+    text: `已写入交接 ${item.id},收件:${item.to}。对方窗口会弹提醒,老板在那边按「接手」后才会开始做;现在还没有人开始做。对方做完时,这个窗口会弹提醒。`,
   }
 }
 
@@ -148,6 +149,66 @@ export const rulesText = (
     '- 「做完」分层说:本地改好 / 测试通过 / 已提交 / 已推送 / 已部署是不同的事,分开讲;没做的照实说没做,不说「应该已经」。',
     '- 需要老板拍板才做得下去时(几个方案选一个、要不要做、怎么取舍),用 ask_decision 登记到「等你决定」,然后停下来等;老板在聊天里直接回答了,就用 close_decision 把它拿掉。',
     openList(open),
+    asked.length === 0
+      ? ''
+      : ['你登记了、老板还没回答的问题:', ...asked.map(one => `- ${one.id}:${one.question}`)].join('\n'),
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+// ---------- 任务窗口:一件事开一个对话,不用成立部门也能交接 ----------
+
+// 任务窗口的名字:老板交代的第一句,截短
+export const taskLabelFrom = (text: string) => {
+  // 按宽度截:中文算 2、其余算 1,最多约 14 个中文字宽
+  const line = text.trim().split('\n')[0]?.trim() ?? ''
+  const width = (ch: string) => (/[⺀-￯]/.test(ch) ? 2 : 1)
+  let out = ''
+  let used = 0
+  for (const ch of line) {
+    if (used + width(ch) > 28) return `任务 · ${out}…`
+    out += ch
+    used += width(ch)
+  }
+  return `任务 · ${out}`
+}
+
+export type SentHandoff = { id: string; to: string; title: string; status: HubHandoff['status']; note?: string }
+
+const SENT_LABEL: Record<HubHandoff['status'], string> = {
+  waiting: '等老板在对方窗口按「接手」',
+  accepted: '对方在做',
+  done: '做完了',
+  declined: '被退回',
+  withdrawn: '已撤回',
+}
+
+export const taskRulesText = (
+  project: string,
+  label: string,
+  duties: Record<string, string>,
+  sent: SentHandoff[] = [],
+  asked: { id: string; question: string }[] = [],
+) => {
+  const list = Object.entries(duties)
+    .map(([name, duty]) => `- ${name}:${duty || '(没写分工)'}`)
+    .join('\n')
+  return [
+    `# ${project} 指挥台:你是任务窗口`,
+    `这个项目同时开了几个 Claude 窗口:几个长期的部门窗口,加上老板一件事开一个对话的任务窗口。你是任务窗口「${label}」,不是部门,别的窗口不会交接给你。`,
+    list ? `部门与分工:\n${list}` : '',
+    '- 小改动你可以自己顺手做。要部门接着做的(老板说明了,或者你判断该交给某个部门时先向老板建议),用 handoff 工具写进交接队列,不要在聊天里写「下面这段可以转给 X」让老板转述。正文要能独立看懂:做了什么、对方要用的函数 / 文件 / 字段、必须遵守的规矩、没做完或没核验的部分。',
+    '- 交出去以后不用等着;部门做完时这个窗口会弹提醒,老板回来说「继续」时,你根据下面列的结果汇总或安排下一步。你不用调用 handoff_done(那是收件部门用的)。',
+    '- 三步以上的任务先用 TodoWrite 列步骤清单,做一步勾一步。',
+    '- 「做完」分层说:本地改好 / 测试通过 / 已提交 / 已推送 / 已部署是不同的事,分开讲;没做的照实说没做,不说「应该已经」。',
+    '- 需要老板拍板才做得下去时,用 ask_decision 登记到「等你决定」,然后停下来等;老板在聊天里直接回答了,就用 close_decision 把它拿掉。',
+    sent.length === 0
+      ? ''
+      : [
+          '你交出去的交接:',
+          ...sent.map(one => `- ${one.id} → ${one.to}「${one.title}」:${SENT_LABEL[one.status]}${one.note ? `。对方说:${one.note}` : ''}`),
+        ].join('\n'),
     asked.length === 0
       ? ''
       : ['你登记了、老板还没回答的问题:', ...asked.map(one => `- ${one.id}:${one.question}`)].join('\n'),

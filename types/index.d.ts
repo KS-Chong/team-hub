@@ -57,6 +57,8 @@ export type HubHandoff = {
   createdAt: number
   updatedAt: number
   note?: string
+  // 从任务窗口(没选部门、一件事开一个对话的窗口)交出来的:from 是「任务 · …」,结果只回提醒给那个会话
+  fromTask?: boolean
   // 从队列里清掉的时间:面板不再显示,文件留着当存档(插件删不了文件)
   clearedAt?: number
 }
@@ -85,6 +87,9 @@ declare module 'claude-code' {
       doneSeen: Record<string, number>
       removing: string
       batchOpen: boolean
+      taskLabel: string
+      replied: string[]
+      repliesPending: string[]
     }
   }
 }
