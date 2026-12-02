@@ -1113,7 +1113,9 @@ export const register: Register = on => {
           {offline.map(one => (
             <Box key={`off-${one.sessionId}`} flexDirection="column" marginBottom={1}>
               <Box flexDirection="row" alignItems="center" gap={1}>
-                <Svg source={offlineCardSvg(one, ago(one.at), W - 36, dutiesOf(board)[one.name])} alt={`${one.name} 离线`} />
+                <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                  <Svg source={offlineCardSvg(one, ago(one.at), W - 36, dutiesOf(board)[one.name])} alt={`${one.name} 离线`} />
+                </Box>
                 <Button key={`off-x-${one.sessionId}`} plain label="×" onPress={() => update($, removing, () => one.sessionId)} />
               </Box>
               {pendingRemove === one.sessionId && (
@@ -1144,10 +1146,13 @@ export const register: Register = on => {
           {shown.map(item => (
             <Box key={`q-${item.id}`} flexDirection="column" marginBottom={1}>
               <Box flexDirection="row" alignItems="center" gap={1}>
-                <Svg
-                  source={handoffRowSvg(item, isMine(item, self), ago(item.updatedAt), W - 36)}
-                  alt={`${item.from} 交接给 ${item.to}:${item.title}`}
-                />
+                {/* 卡片放进可收缩的盒子:面板窄时卡片缩小,× 留在面板里看得到 */}
+                <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                  <Svg
+                    source={handoffRowSvg(item, isMine(item, self), ago(item.updatedAt), W - 36)}
+                    alt={`${item.from} 交接给 ${item.to}:${item.title}`}
+                  />
+                </Box>
                 <Button
                   key={`x-${item.id}`}
                   plain
