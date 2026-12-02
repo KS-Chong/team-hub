@@ -1013,10 +1013,9 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column" paddingX={1} paddingY={1}>
           {!self.name && (
-            <Box key="join" flexDirection="row" gap={1} alignItems="center" paddingX={1} marginBottom={1}>
-              <Box flexGrow={1} flexShrink={1} minWidth={0}>
-                <Text dimColor size="caption">任务窗口,不用加入也能交接。要长期当部门:</Text>
-              </Box>
+            // 窄面板里文字和下拉放同一行会叠在一起:字一行、下拉另起一行
+            <Box key="join" flexDirection="column" gap={1} alignItems="flex-start" paddingX={1} marginBottom={1}>
+              <Text dimColor size="caption">任务窗口 · 不用加入也能交接;要长期当部门再选:</Text>
               <Select
                 key="pane-join"
                 label="设为部门"
