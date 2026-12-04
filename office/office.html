@@ -57,9 +57,9 @@ const hue = name => DEPT[[...name].reduce((s, ch) => s + ch.charCodeAt(0), 0) % 
 
 // 像素素材:人物与家具来自 pixel-agents(MIT),人物原画 JIK-A-4 Metro City(CC0),见 assets/CREDITS.md
 const S = 2, TS = 32            // 一个素材像素 = 2 个屏幕像素;一格地砖 16 素材像素
-const LOBBY = 7, ZONE_H = 5, CORR = 2, UNIT = 5
+const LOBBY = 7, ZONE_H = 6, CORR = 2, UNIT = 5
 // 工位隔板:橡木压边 + 亚麻布面
-const PANEL = { cap: '#C4A47B', face: '#D9CFBD', edge: '#A8977E', line: '#8E7758' }
+const PANEL = { cap: '#CDB48C', face: '#E4DACA', edge: '#B4A48B', line: '#7E6A50' }
 const FILES = {
   desk: 'furniture/DESK/DESK_FRONT.png', pcBack: 'furniture/PC/PC_BACK.png',
   chair: 'furniture/WOODEN_CHAIR/WOODEN_CHAIR_FRONT.png', bossChair: 'furniture/CUSHIONED_CHAIR/CUSHIONED_CHAIR_FRONT.png',
@@ -67,7 +67,7 @@ const FILES = {
   plant2: 'furniture/PLANT_2/PLANT_2.png', bigPlant: 'furniture/LARGE_PLANT/LARGE_PLANT.png', pot: 'furniture/POT/POT.png',
   books: 'furniture/DOUBLE_BOOKSHELF/DOUBLE_BOOKSHELF.png', shelf: 'furniture/BOOKSHELF/BOOKSHELF.png', clock: 'furniture/CLOCK/CLOCK.png',
   sofa: 'furniture/SOFA/SOFA_FRONT.png', bin: 'furniture/BIN/BIN.png', hanging: 'furniture/HANGING_PLANT/HANGING_PLANT.png',
-  wall: 'walls/wall_0.png', floorWood: 'floors/floor_6.png', floorRug: 'floors/floor_1.png', floorBoss: 'floors/floor_0.png',
+  wall: 'walls/wall_0.png', floorBoss: 'floors/floor_0.png',
   char0: 'characters/char_0.png', char1: 'characters/char_1.png', char2: 'characters/char_2.png',
   char3: 'characters/char_3.png', char4: 'characters/char_4.png', char5: 'characters/char_5.png',
 }
@@ -103,8 +103,6 @@ function colorize(img, h, s, b, c) {
 }
 const TILE = {}
 function prepareTiles() {
-  if (IMG.floorWood) TILE.wood = colorize(IMG.floorWood, 34, 42, 34, -55)
-  if (IMG.floorRug) TILE.rug = colorize(IMG.floorRug, 36, 24, 52, -88)
   if (IMG.floorBoss) TILE.boss = colorize(IMG.floorBoss, 30, 14, 36, -60)
   if (IMG.wall) TILE.wall = colorize(IMG.wall, 36, 14, 2, -30)
   if (IMG.sofa) TILE.sofa = colorize(IMG.sofa, 36, 12, 40, -10)
@@ -156,15 +154,19 @@ function buildLayout(floor, width) {
   let cx = 2, ry = LOBBY
   for (const name of names) {
     const team = live.filter(e => e.department === name).sort((a, b) => a.seat - b.seat)
-    const w = Math.max(2, team.length) * UNIT + 1
+    // 一个部门一个小隔间:后面一道高隔板,两侧隔板,前面矮隔板左边留门
+    const pw = Math.max(2, team.length) * UNIT * TS + 12 * S
+    const w = Math.ceil(pw / TS)
     if (cx + w > cols - 2 && cx > 2) { cx = 2; ry += ZONE_H + CORR }
-    const desks = team.map((e, i) => ({ id: e.sessionId, x: cx * TS + i * UNIT * TS + 8 * S, y: (ry + 2) * TS }))
-    zones.push({ name, col: cx, row: ry, w, x: cx * TS, y: ry * TS, pw: w * TS, ph: ZONE_H * TS, lane: (ry + ZONE_H + 1) * TS - 6, desks })
+    const x0 = cx * TS, y0 = ry * TS
+    const desks = team.map((e, i) => ({ id: e.sessionId, x: x0 + 8 * S + i * UNIT * TS, y: y0 + 2 * TS }))
+    zones.push({ name, col: cx, row: ry, w, x: x0, y: y0, pw, ph: ZONE_H * TS, desks,
+      aisle: y0 + 5.75 * TS, doorX: x0 + 18 * S, lane: (ry + ZONE_H + 1) * TS - 6 })
     cx += w + 2
   }
   const width2 = Math.max(cols, ...zones.map(z => z.col + z.w + 2))
   const rows = (zones.length ? Math.max(...zones.map(z => z.row)) + ZONE_H + CORR : LOBBY + 2) + 1
-  // 格子:W 墙、F 木地板、R 地毯、B 老板室
+  // 格子:W 墙、F 木地板、B 老板室
   const grid = Array.from({ length: rows }, () => Array(width2).fill('F'))
   const wall = (c, r) => { if (grid[r] && c >= 0 && c < width2) grid[r][c] = 'W' }
   for (let c = 0; c < width2; c++) { wall(c, 0); wall(c, rows - 1) }
@@ -173,7 +175,6 @@ function buildLayout(floor, width) {
   for (let r = 1; r < LOBBY - 2; r++) for (let c = bc + 1; c < width2 - 1; c++) grid[r][c] = 'B'
   for (let r = 0; r <= LOBBY - 2; r++) wall(bc, r)
   for (let c = bc; c < width2; c++) if (c !== bc + 2 && c !== bc + 3) wall(c, LOBBY - 2)
-  for (const z of zones) for (let r = z.row; r < z.row + ZONE_H; r++) for (let c = z.col; c < z.col + z.w; c++) grid[r][c] = 'R'
   const boss = { x: (bc + 1) * TS, y: TS, w: (bw - 1) * TS, h: (LOBBY - 3) * TS, door: { x: (bc + 3) * TS, y: LOBBY * TS - 6 } }
   const lobbyLane = LOBBY * TS - 6
   return {
@@ -187,20 +188,25 @@ function buildLayout(floor, width) {
 }
 const deskOf = id => layout && layout.zones.flatMap(z => z.desks).find(d => d.id === id)
 const seatPoint = d => ({ x: d.x + 24 * S, y: d.y + 14 * S })
-const besideDesk = d => ({ x: d.x + 60 * S, y: d.y + 14 * S })
-const zoneAt = pt => layout.zones.find(z => pt.x >= z.x - TS && pt.x <= z.x + z.pw + TS && pt.y >= z.y && pt.y < z.y + z.ph)
+const besideDesk = d => ({ x: d.x + 64 * S, y: d.y + 14 * S })
+const zoneAt = pt => layout.zones.find(z => pt.x >= z.x && pt.x <= z.x + z.pw && pt.y >= z.y && pt.y < z.y + z.ph)
 function nearestLane(y) {
   const lanes = [layout.lobbyLane, ...layout.zones.map(z => z.lane)]
   return lanes.reduce((best, l) => Math.abs(l - y) < Math.abs(best - y) ? l : best, layout.lobbyLane)
 }
-// 一个点走到它那条走道要经过哪几步:工位上的先侧身走到桌子旁边的空格,再往下
+// 一个点走到它那条走道要经过哪几步:工位上的先侧身到桌子旁边的空格,往下到隔间里的过道,再从左边的门出去
 function legs(pt) {
   const z = zoneAt(pt)
   if (z) {
-    const d = z.desks.find(d => pt.x >= d.x - 8 * S && pt.x <= d.x + 72 * S && pt.y < d.y + 34 * S)
-    const gx = d ? d.x + 60 * S : pt.x
-    const out = Math.abs(gx - pt.x) > 1 ? [{ x: gx, y: pt.y }] : []
-    out.push({ x: gx, y: z.lane })
+    const out = []
+    let x = pt.x
+    if (pt.y < z.aisle - 4) {
+      const d = z.desks.find(d => pt.x >= d.x - 12 * S && pt.x <= d.x + 70 * S)
+      const gx = d ? d.x + 64 * S : pt.x
+      if (Math.abs(gx - x) > 1) out.push({ x: gx, y: pt.y })
+      x = gx
+    }
+    out.push({ x, y: z.aisle }, { x: z.doorX, y: z.aisle }, { x: z.doorX, y: z.lane })
     return { lane: z.lane, out }
   }
   const lane = pt.y <= LOBBY * TS ? layout.lobbyLane : nearestLane(pt.y)
@@ -325,6 +331,24 @@ function drawWall(c, r) {
   ctx.drawImage(TILE.wall, (m % 4) * 16, Math.floor(m / 4) * 32, 16, 32, c * TS, (r - 1) * TS, TS, TS * 2)
 }
 
+// 深色胡桃木地板:只有顺着木纹的细条,没有砖缝;同一尺寸只生成一次
+let woodCache = null
+function woodFloor(w, h) {
+  if (woodCache && woodCache.width === w && woodCache.height === h) return woodCache
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h
+  const g = cv.getContext('2d')
+  g.fillStyle = '#5B4232'; g.fillRect(0, 0, w, h)
+  let seed = 7
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+  const tones = ['#553D2E', '#614736', '#523A2B', '#664B39', '#5E4434', '#58402F']
+  for (let i = 0; i < w * h / 180; i++) {
+    g.fillStyle = tones[Math.floor(rnd() * tones.length)]
+    g.fillRect(Math.floor(rnd() * w / 2) * 2, Math.floor(rnd() * h / 2) * 2, 16 + Math.floor(rnd() * 50) * 2, 2)
+  }
+  woodCache = cv
+  return cv
+}
+
 function draw(t) {
   const floor = floorNow()
   ctx.imageSmoothingEnabled = false
@@ -332,12 +356,10 @@ function draw(t) {
   if (!floor || !layout) { label('还没有楼层:在项目的 Claude 窗口里用 /hub 开启指挥台', 30, 60, 15, C.muted); return }
   if (!ready) { label('素材载入中…', 30, 60, 15, C.muted); return }
   const g = layout.grid
-  // 地板
-  for (let r = 0; r < layout.rows; r++) for (let c = 0; c < layout.cols; c++) {
-    const k = g[r][c]
-    const tile = k === 'B' ? TILE.boss : TILE.wood
-    if (tile) ctx.drawImage(tile, c * TS, r * TS, TS, TS)
-  }
+  // 地板:深色木,不画砖缝;老板室另铺浅色
+  ctx.drawImage(woodFloor(layout.width, layout.height), 0, 0)
+  for (let r = 0; r < layout.rows; r++) for (let c = 0; c < layout.cols; c++)
+    if (g[r][c] === 'B' && TILE.boss) ctx.drawImage(TILE.boss, c * TS, r * TS, TS, TS)
   // 要按前后排序画的东西:墙、家具、人
   const items = []
   const add = (y, fn) => items.push({ y, fn })
@@ -385,30 +407,28 @@ function draw(t) {
   // 办公区
   const byId = new Map(floor.employees.map(e => [e.sessionId, e]))
   for (const z of layout.zones) {
-    add(z.y + 2, () => {
-      ctx.fillStyle = hue(z.name); ctx.beginPath(); ctx.arc(z.x + 14, z.y + 13, 3.5, 0, Math.PI * 2); ctx.fill()
-      label(z.name, z.x + 24, z.y + 18, 13, C.ink, 600, z.pw - 40, '1px')
+    place(IMG.plant, z.x + z.pw + 0.5 * TS, z.y + 3.4 * TS)
+    if (z.desks.length < 2) place(IMG.shelf, z.x + 8 * S + UNIT * TS + 1.2 * TS, z.y + 2.1 * TS)
+    const x0 = z.x, y0 = z.y, back = y0 + 4, backH = 23 * S, frontTop = y0 + 6 * TS - 4 * S, frontH = 11 * S
+    const panel = (x, y, w, capH, faceH, sortY) => add(sortY, () => {
+      ctx.fillStyle = PANEL.cap; ctx.fillRect(x, y, w, capH)
+      ctx.fillStyle = PANEL.face; ctx.fillRect(x, y + capH, w, faceH)
+      ctx.fillStyle = PANEL.edge; ctx.fillRect(x, y + capH + faceH - S, w, S)
+      ctx.strokeStyle = PANEL.line; ctx.lineWidth = 2; ctx.strokeRect(x + 1, y + 1, w - 2, capH + faceH - 2)
     })
-    place(IMG.plant, z.x + z.pw + 0.5 * TS, z.y + 2.4 * TS)
-    if (z.desks.length < 2) place(IMG.shelf, z.x + UNIT * TS + 1.4 * TS, z.y + 2.1 * TS)
-    // 隔板:后面一道,工位之间各一道(从后板到桌子前沿)
-    const units = Math.max(2, z.desks.length), top = z.y + 24, bottom = z.y + 2 * TS + 32 * S
-    const pw = units * UNIT * TS + 4 * S
-    add(top + 13 * S, () => {
-      ctx.fillStyle = PANEL.cap; ctx.fillRect(z.x, top, pw, 3 * S)
-      ctx.fillStyle = PANEL.face; ctx.fillRect(z.x, top + 3 * S, pw, 10 * S)
-      ctx.fillStyle = PANEL.edge; ctx.fillRect(z.x, top + 12 * S, pw, S)
-      ctx.strokeStyle = PANEL.line; ctx.lineWidth = 2; ctx.strokeRect(z.x + 1, top + 1, pw - 2, 13 * S - 2)
+    // 后面的高隔板,部门名贴在右边
+    panel(x0, back, z.pw, 3 * S, backH - 3 * S, back + backH)
+    add(back + backH + 1, () => {
+      ctx.font = `600 13px ${FONT}`; ctx.letterSpacing = '1px'
+      const tw = ctx.measureText(z.name).width; ctx.letterSpacing = '0px'
+      const tx = x0 + z.pw - 10 * S - tw
+      ctx.fillStyle = hue(z.name); ctx.beginPath(); ctx.arc(tx - 9, back + 3 * S + 15, 3.5, 0, Math.PI * 2); ctx.fill()
+      label(z.name, tx, back + 3 * S + 20, 13, C.ink, 600, z.pw - 40, '1px')
     })
-    for (let i = 0; i <= units; i++) {
-      const x = z.x + i * UNIT * TS
-      add(bottom, () => {
-        ctx.fillStyle = PANEL.cap; ctx.fillRect(x, top, 4 * S, bottom - top - 10 * S)
-        ctx.fillStyle = PANEL.face; ctx.fillRect(x, bottom - 10 * S, 4 * S, 10 * S)
-        ctx.fillStyle = PANEL.edge; ctx.fillRect(x, bottom - S, 4 * S, S)
-        ctx.strokeStyle = PANEL.line; ctx.lineWidth = 2; ctx.strokeRect(x + 1, top + 1, 4 * S - 2, bottom - top - 2)
-      })
-    }
+    // 两侧隔板(从上面看是一条压边,前端露出布面)
+    for (const x of [x0, x0 + z.pw - 4 * S]) panel(x, back, 4 * S, frontTop + frontH - back - frontH, frontH, frontTop + frontH)
+    // 前面的矮隔板,左边留门
+    panel(x0 + 32 * S, frontTop, z.pw - 32 * S, 3 * S, frontH - 3 * S, frontTop + frontH)
     for (const d of z.desks) {
       const emp = byId.get(d.id)
       const off = !emp || emp.state === 'offline'
@@ -419,15 +439,15 @@ function draw(t) {
       add(z.y + z.ph, () => {
         if (!emp) return
         const lx = d.x + 2, ly = d.y + 32 * S + 13, mw = UNIT * TS - 20
-        const dot = off ? '#C9C1B6' : emp.state === 'busy' ? C.pos : C.oak
+        const dot = off ? '#8E7F70' : emp.state === 'busy' ? '#9CC08E' : '#D9BC8C'
         ctx.fillStyle = dot; ctx.beginPath(); ctx.arc(lx + 3, ly - 4, 3, 0, Math.PI * 2); ctx.fill()
-        label(emp.label.replace(`${emp.department} · `, ''), lx + 11, ly, 12, off ? C.subtle : C.text, 600, mw - 11)
+        label(emp.label.replace(`${emp.department} · `, ''), lx + 11, ly, 12, off ? '#A8998A' : '#F3ECE1', 600, mw - 11)
         const sub = off ? '离线' : emp.taskTag ? emp.taskTag.replace(/^任务 · /, '') : emp.state === 'busy' ? '工作中' : '空闲'
-        label(sub, lx + 11, ly + 15, 11, emp.taskTag && !off ? C.red : C.subtle, 400, mw - 11)
+        label(sub, lx + 11, ly + 15, 11, emp.taskTag && !off ? '#EDC9A2' : '#B9A894', 400, mw - 11)
         if (emp.contextPct !== undefined && !off) {
-          const c = emp.contextPct >= 85 ? C.red : emp.contextPct >= 70 ? C.warn : C.oak
+          const c = emp.contextPct >= 85 ? '#E07A7A' : emp.contextPct >= 70 ? '#E0B060' : '#D9BC8C'
           const bw = 40 * S
-          ctx.fillStyle = 'rgba(120,100,80,.15)'; ctx.fillRect(lx + 11, ly + 21, bw, 3)
+          ctx.fillStyle = 'rgba(255,255,255,.14)'; ctx.fillRect(lx + 11, ly + 21, bw, 3)
           ctx.fillStyle = c; ctx.fillRect(lx + 11, ly + 21, bw * Math.min(100, emp.contextPct) / 100, 3)
         }
       })
@@ -633,7 +653,9 @@ function onData() {
   const width = Math.max(700, document.getElementById('stage').clientWidth - 2)
   if (floor) {
     layout = buildLayout(floor, width)
-    canvas.width = layout.width; canvas.height = Math.max(layout.height, document.getElementById('stage').clientHeight)
+    const ch = Math.max(layout.height, document.getElementById('stage').clientHeight)
+    // 尺寸没变就不重设:重设会清空画面,页面在后台时要等下一帧才画回来
+    if (canvas.width !== layout.width || canvas.height !== ch) { canvas.width = layout.width; canvas.height = ch }
     react(floor)
     for (const e of floor.employees) if (e.state !== 'offline') person(e.sessionId, e)
   } else layout = null
