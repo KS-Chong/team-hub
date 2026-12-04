@@ -30,6 +30,8 @@ import {
   taskLabelFrom,
   taskRulesText,
 } from './handoff'
+import { OFFICE_PORT, buildFloor, randomToken } from './office'
+import type { OfficeAction } from './office'
 import { VERSION } from './version'
 
 const PANE = 'team-hub'
@@ -646,6 +648,145 @@ const checkShifts = async ($: EngineInterface) => {
   }
 }
 
+// ---------- 办公室网页 ----------
+
+const officeDir = async ($: EngineInterface) => {
+  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''
+  return `${home}/.claude/team-hub/office`
+}
+
+// 端口和钥匙:所有窗口共用一份,网页书签才一直能用
+const officeConfig = async ($: EngineInterface) => {
+  const path = `${await officeDir($)}/config.json`
+  try {
+    const saved = JSON.parse(String(await $.fs.read(path))) as { port?: number; token?: string }
+    if (saved.port && saved.token) return { port: saved.port, token: saved.token }
+  } catch {
+    // 第一次用:下面建一份
+  }
+  const made = { port: OFFICE_PORT, token: randomToken() }
+  await $.fs.write(path, JSON.stringify(made, null, 2))
+  return made
+}
+
+const officeUrl = async ($: EngineInterface) => {
+  const config = await officeConfig($)
+  return `http://localhost:${config.port}/?k=${config.token}`
+}
+
+// 这层楼的快照:开着的窗口都写同一份,谁写都一样
+const writeFloor = async ($: EngineInterface) => {
+  const board = await loadBoard($)
+  if (!board) return
+  const key = boardKey(await projectRoot($))
+  const floor = buildFloor(key, board, await loadAll($), await loadHandoffs($), await loadDecisions($), await loadShifts($), Date.now())
+  await $.fs.write(`${await officeDir($)}/floor-${key}.json`, JSON.stringify(floor))
+}
+
+// 小服务:心跳 15 秒内有就是有人开着;没有就由这个窗口开一个(只在 Windows,用系统自带的 PowerShell)
+let serverStartedAt = 0
+const ensureServer = async ($: EngineInterface) => {
+  try {
+    if ((await $.env.get('OS')) !== 'Windows_NT') return
+    if (!(await loadBoard($))) return
+    const dir = await officeDir($)
+    try {
+      const beat = JSON.parse(String(await $.fs.read(`${dir}/server.json`))) as { at?: number }
+      if (beat.at && Date.now() - beat.at < 15000) return
+    } catch {
+      // 还没开过
+    }
+    if (Date.now() - serverStartedAt < 20000) return
+    serverStartedAt = Date.now()
+    const config = await officeConfig($)
+    const root = $.plugin.root
+    void (async () => {
+      try {
+        const child = $.process.spawn({
+          argv: [
+            'powershell',
+            '-NoProfile',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-File',
+            `${root}/office/server.ps1`,
+            '-Port',
+            String(config.port),
+            '-Token',
+            config.token,
+            '-Dir',
+            dir,
+            '-Html',
+            `${root}/office/office.html`,
+          ],
+        })
+        for await (const _piece of child) {
+          // 服务不说话;等它结束(窗口关了它就跟着停,别的窗口会再开)
+        }
+      } catch {
+        // 开不起来就算了,侧栏照样能用
+      }
+    })()
+  } catch {
+    // 不影响工作
+  }
+}
+
+// 一次接手几条:收件是这个窗口、还在等的才算,合成一条指令送进来
+const acceptHandoffs = async ($: EngineInterface, ids: string[]) => {
+  const me = await myName($)
+  const still = (await loadHandoffs($)).filter(one => ids.includes(one.id) && one.status === 'waiting' && isMine(one, me))
+  if (still.length === 0) return false
+  await takeOver($, still)
+  $.ui.toast(still.length === 1 ? `已接手 ${still[0]?.title ?? ''}` : `已接手 ${still.length} 条交接`)
+  await $.prompt.submit({ text: still.length === 1 ? acceptPrompt(still[0] as HubHandoff) : acceptAllPrompt(still) })
+  return true
+}
+
+// 网页上按的按钮:这一层楼的窗口取走照做;「接手」只由收件的那个窗口做(指令要送进它自己)
+const processActions = async ($: EngineInterface) => {
+  try {
+    if (!(await loadBoard($))) return
+    const dir = `${await officeDir($)}/actions`
+    if (!(await $.fs.exists(dir))) return
+    const key = boardKey(await projectRoot($))
+    const entries = (await $.fs.list(dir)).filter(one => one.kind === 'file' && one.name.endsWith('.json'))
+    if (entries.length === 0) return
+    const me = await myName($)
+    for (const entry of entries) {
+      const path = `${dir}/${entry.name}`
+      let action: OfficeAction
+      try {
+        action = JSON.parse(String(await $.fs.read(path))) as OfficeAction
+      } catch {
+        continue
+      }
+      if (action.floor !== key || action.doneAt || action.claimedBy) continue
+      if (action.kind === 'accept') {
+        const item = (await loadHandoffs($)).find(one => one.id === action.handoff)
+        if (!item || !isMine(item, me)) continue
+      }
+      // 先占住再做:几个窗口同时看到也只做一次
+      await $.fs.write(path, JSON.stringify({ ...action, claimedBy: me.sessionId, claimedAt: Date.now() }))
+      const claimed = JSON.parse(String(await $.fs.read(path))) as OfficeAction
+      if (claimed.claimedBy !== me.sessionId) continue
+      const id = String(action.handoff ?? action.decision ?? '')
+      if (action.kind === 'accept') await acceptHandoffs($, [id])
+      if (action.kind === 'decline') {
+        const item = (await loadHandoffs($)).find(one => one.id === id)
+        if (item && item.status === 'waiting') await setStatus($, id, 'declined')
+      }
+      if (action.kind === 'answer' && action.answer) await answerDecision($, id, String(action.answer))
+      if (action.kind === 'close-decision') await closeDecision($, id)
+      if (action.kind === 'shift' && action.session) await startShift($, String(action.session))
+      if (action.kind === 'reassign' && action.session) await reassign($, id, String(action.session))
+      await $.fs.write(path, JSON.stringify({ ...claimed, doneAt: Date.now() }))
+    }
+  } catch {
+    // 下一次再处理
+  }
+}
+
 // 改派:还在等的交接换给同部门的另一个员工
 const reassign = async ($: EngineInterface, id: string, sessionId: string) => {
   const item = (await loadHandoffs($)).find(one => one.id === id)
@@ -845,6 +986,7 @@ const usageAlert = (usage: UsageMeter[]) =>
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'hub', description: '打开这个项目的指挥台(还没开就开启它)' })
+    await $.command.register({ name: 'office', description: '在浏览器打开像素办公室(各项目一层楼,能看也能操作)' })
     await $.command.register({
       name: 'hub-merge',
       description: '把一个部门并进另一个,那些窗口变成它的员工,例如 /hub-merge 代码部门2 | 代码部门',
@@ -889,12 +1031,16 @@ export const register: Register = on => {
       void checkReplies($)
       void deliverAnswers($)
       void checkShifts($)
+      void writeFloor($).catch(() => undefined)
+      void processActions($)
     })
     $.clock.every(30000, () => {
+      void ensureServer($)
       void beat($)
       void checkVersion($)
     })
     await report($, 'idle')
+    void ensureServer($)
     // 开了指挥台的项目,窗口一开就把面板放在旁边(只在能停靠成侧栏的地方);
     // 还没选部门的新窗口,面板最上面就是「选部门」
     if (board && e.surface !== 'terminal') void openPane($)
@@ -1165,6 +1311,17 @@ export const register: Register = on => {
     return { text: (await loadBoard($)) ? '已打开指挥台。' : '这个项目还没开指挥台,面板里按「开启」就好。' }
   })
 
+  on('command.run', { command: 'office' }, async $ => {
+    if (!(await loadBoard($))) return { text: '这个项目还没开指挥台。先用 /hub 开启。' }
+    if ((await $.env.get('OS')) !== 'Windows_NT') return { text: '办公室网页目前只支持 Windows。' }
+    serverStartedAt = 0
+    await ensureServer($)
+    await writeFloor($).catch(() => undefined)
+    const url = await officeUrl($)
+    await $.process.run(['rundll32', 'url.dll,FileProtocolHandler', url]).catch(() => undefined)
+    return { text: `已在浏览器打开办公室。打不开的话手动打开:${url}` }
+  })
+
   on('command.run', { command: 'hub-merge' }, async ($, e) => {
     const [from, into] = e.args.split(/[|｜]/).map(one => one.trim())
     if (!from || !into) return { text: '用法:/hub-merge 要并掉的部门 | 并进哪个部门' }
@@ -1381,8 +1538,17 @@ export const register: Register = on => {
         ...Object.keys(board.departments).map(one => ({ value: one, label: one })),
         { value: NEW_DEPARTMENT, label: '新部门…' },
       ]
+      const { Link } = $.ui.resolve(e)
+      const office = (await $.env.get('OS')) === 'Windows_NT' ? await officeUrl($) : ''
       return (
         <Box flexDirection="column" paddingX={1} paddingY={1}>
+          {office && Link !== undefined ? (
+            <Box key="office" flexDirection="row" paddingX={1} marginBottom={1}>
+              <Link href={office} label="打开像素办公室 ↗" />
+            </Box>
+          ) : (
+            ''
+          )}
           {!self.name && (
             // 窄面板里文字和下拉放同一行会叠在一起:字一行、下拉另起一行
             <Box key="join" flexDirection="column" gap={1} alignItems="flex-start" paddingX={1} marginBottom={1}>

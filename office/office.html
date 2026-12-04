@@ -1,0 +1,487 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>办公室 · team-hub</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --ink:#1E2D3B; --red:#B52026; --text:#3B3A3A; --muted:#6B6B6B; --subtle:#757575; --border:#C6C6C6; --line:#E6E6E6;
+    --surface:#FFFFFF; --bg:#F7F7F7; --soft:#C0D2E5; --pos:#1F7A34; --posbg:#E8F2EA; --warn:#8A5A10; --warnbg:#F3EEE7; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:'Segoe UI','Microsoft YaHei','PingFang SC',system-ui,sans-serif; color:var(--text); background:var(--bg); }
+  header { display:flex; align-items:center; gap:14px; padding:10px 18px; background:var(--surface); border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; color:var(--ink); }
+  #floors { display:flex; gap:6px; flex-wrap:wrap; }
+  .floor { border:1px solid var(--line); background:var(--bg); border-radius:16px; padding:4px 12px; font-size:13px; cursor:pointer; color:var(--text); }
+  .floor.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .floor .n { font-size:11px; opacity:.8; margin-left:4px; }
+  #stale { font-size:12px; color:var(--warn); }
+  main { display:grid; grid-template-columns:minmax(0,1fr) 360px; gap:0; height:calc(100vh - 52px); }
+  #stage { position:relative; overflow:auto; }
+  canvas { display:block; image-rendering:pixelated; }
+  aside { border-left:1px solid var(--line); background:var(--surface); overflow:auto; padding:12px 14px 40px; }
+  aside h2 { font-size:11px; letter-spacing:1.2px; color:var(--subtle); margin:16px 0 8px; font-weight:600; }
+  .card { border:1px solid var(--line); border-radius:10px; padding:9px 11px; margin-bottom:8px; font-size:13px; }
+  .card.warn { border-color:#E0CDB0; background:#FCFAF6; }
+  .card .t { font-weight:600; color:var(--text); }
+  .card .s { font-size:12px; color:var(--subtle); margin-top:2px; }
+  .row { display:flex; gap:6px; flex-wrap:wrap; margin-top:7px; align-items:center; }
+  button { font:inherit; font-size:12px; border:1px solid var(--border); background:var(--surface); color:var(--text); border-radius:7px; padding:3px 10px; cursor:pointer; }
+  button.p { background:var(--ink); border-color:var(--ink); color:#fff; }
+  button.plain { border:none; color:var(--subtle); padding:3px 4px; }
+  button:disabled { opacity:.5; cursor:default; }
+  select, input { font:inherit; font-size:12px; border:1px solid var(--border); border-radius:7px; padding:3px 6px; background:#fff; }
+  input { flex:1; min-width:120px; }
+  .sent { font-size:12px; color:var(--pos); }
+  .ctx { font-size:11px; }
+  .empty { font-size:12px; color:var(--subtle); }
+  #tip { position:absolute; pointer-events:none; background:var(--ink); color:#fff; font-size:12px; border-radius:8px; padding:7px 10px; max-width:260px; display:none; line-height:1.5; z-index:5; }
+  footer { font-size:11px; color:var(--subtle); margin-top:18px; }
+</style>
+</head>
+<body>
+<header><h1>办公室</h1><div id="floors"></div><span id="stale"></span></header>
+<main>
+  <div id="stage"><canvas id="c"></canvas><div id="tip"></div></div>
+  <aside id="side"></aside>
+</main>
+<script>
+'use strict'
+const KEY = new URLSearchParams(location.search).get('k') || ''
+const C = { ink:'#1E2D3B', red:'#B52026', text:'#3B3A3A', muted:'#6B6B6B', subtle:'#757575', border:'#C6C6C6', line:'#E6E6E6',
+  floor:'#EFEBE4', floor2:'#E7E2D9', wall:'#D9D3C8', wood:'#B08A5E', woodDark:'#8A6A45', screen:'#2F5D8A', screenOn:'#7FB3E0',
+  skin:'#F1C9A5', skin2:'#D9A57E', pos:'#1F7A34', warn:'#C98A1B', paper:'#FFFFFF', boss:'#F4E9E2' }
+const DEPT = ['#1E2D3B', '#B52026', '#2F5D8A', '#1F7A34', '#8A5A10', '#5B4B8A']
+const HAIR = ['#2B2118', '#5A3A22', '#1A1A1A', '#8C5A2B', '#3D3D3D', '#A0522D']
+const hue = name => DEPT[[...name].reduce((s, ch) => s + ch.charCodeAt(0), 0) % DEPT.length]
+const P = 3                     // 一个像素画的点 = 3 个屏幕像素
+const DESK_W = 120, DESK_H = 124, ROOM_PAD = 14, ROOM_HEAD = 34, GAP = 34, TOP_H = 150
+
+let data = { floors: [] }
+let current = localStorage.getItem('hub-floor') || ''
+let layout = null
+const people = new Map()        // sessionId → 人物
+const seenHandoffs = new Map()  // id → status
+let firstLoad = true
+const pending = new Set()       // 网页上按过、等窗口执行的
+const canvas = document.getElementById('c')
+const ctx = canvas.getContext('2d')
+const tip = document.getElementById('tip')
+
+// ---------- 取数据 ----------
+async function poll() {
+  try {
+    const res = await fetch(`/state?k=${encodeURIComponent(KEY)}`, { cache: 'no-store' })
+    if (!res.ok) throw new Error(res.status)
+    data = await res.json()
+    data.floors.sort((a, b) => a.project.localeCompare(b.project))
+    if (!data.floors.some(f => f.key === current)) current = data.floors[0]?.key || ''
+    onData()
+  } catch (err) {
+    document.getElementById('stale').textContent = '连不上办公室服务:有开着指挥台的 Claude 窗口时会自动开好'
+  }
+}
+const floorNow = () => data.floors.find(f => f.key === current)
+
+function post(body) {
+  const id = `${body.kind}:${body.handoff || body.decision || body.session}`
+  pending.add(id)
+  renderSide()
+  return fetch(`/action?k=${encodeURIComponent(KEY)}`, { method: 'POST', body: JSON.stringify(body) })
+    .catch(() => { pending.delete(id); renderSide() })
+}
+
+// ---------- 楼层布局 ----------
+function buildLayout(floor, width) {
+  const live = floor.employees
+  const names = [...new Set([...floor.departments.map(d => d.name), ...live.map(e => e.department)])]
+    .filter(n => live.some(e => e.department === n))
+  const rooms = []
+  let x = 20, y = TOP_H + GAP, rowH = 0
+  for (const name of names) {
+    const team = live.filter(e => e.department === name).sort((a, b) => a.seat - b.seat)
+    const w = ROOM_PAD * 2 + Math.max(2, team.length) * DESK_W
+    const h = ROOM_HEAD + DESK_H + ROOM_PAD
+    if (x + w > width - 20 && x > 20) { x = 20; y += rowH + GAP; rowH = 0 }
+    const desks = team.map((e, i) => ({ id: e.sessionId, x: x + ROOM_PAD + i * DESK_W, y: y + ROOM_HEAD }))
+    rooms.push({ name, x, y, w, h, desks, duty: (floor.departments.find(d => d.name === name) || {}).duty || '' })
+    x += w + GAP
+    rowH = Math.max(rowH, h)
+  }
+  const height = y + rowH + 40
+  const boss = { x: Math.max(470, width - 260), y: 16, w: Math.min(240, width - 490), h: TOP_H - 30 }
+  return { rooms, width: Math.max(width, boss.x + boss.w + 20), height, boss, door: { x: 4, y: TOP_H + 6 }, coffee: { x: 320, y: TOP_H - 30 }, board: { x: 20, y: 16, w: 250, h: TOP_H - 30 } }
+}
+const deskOf = id => layout && layout.rooms.flatMap(r => r.desks).find(d => d.id === id)
+const seatPoint = d => ({ x: d.x + 22, y: d.y + 22 })
+const corridorY = y => {
+  // 每一排房间上面那条走廊
+  const tops = [...new Set(layout.rooms.map(r => r.y))].sort((a, b) => a - b)
+  let best = TOP_H + 4
+  for (const t of tops) if (t <= y + 1) best = t - GAP / 2 - 24
+  return best
+}
+
+// ---------- 人物 ----------
+function person(id, emp) {
+  let p = people.get(id)
+  if (!p) {
+    const d = deskOf(id)
+    const start = firstLoad && d ? seatPoint(d) : { x: layout.door.x, y: layout.door.y }
+    p = { id, x: start.x, y: start.y, path: [], wait: 0, step: 0, bubble: '', bubbleUntil: 0, carry: false,
+      hair: HAIR[(emp?.seat ?? 1) % HAIR.length], color: hue(emp?.department || '?'), visitor: !emp, plans: [], gone: false, nextCoffee: Date.now() + 8000 + Math.random() * 20000 }
+    people.set(id, p)
+    if (!firstLoad && d) walkTo(p, seatPoint(d))
+  }
+  if (emp) p.color = hue(emp.department)
+  return p
+}
+function walkTo(p, to, then) {
+  const cy = corridorY(Math.min(p.y, to.y))
+  const via = Math.abs(p.y - to.y) < 4 && Math.abs(p.x - to.x) < 140 ? [] : [{ x: p.x, y: cy }, { x: to.x, y: cy }]
+  p.path.push(...via, { x: to.x, y: to.y, then })
+}
+const homeOf = p => { const d = deskOf(p.id); return d ? seatPoint(d) : null }
+
+// 看板上发生的事 → 人物动作
+function react(floor) {
+  const byId = new Map(floor.employees.map(e => [e.sessionId, e]))
+  for (const h of floor.handoffs) {
+    const before = seenHandoffs.get(h.id)
+    seenHandoffs.set(h.id, h.status)
+    if (firstLoad) continue
+    if (before === undefined && Date.now() - h.createdAt < 120000) {
+      // 新交接:交出去的人拿着单子走到收件人的工位;任务窗口交来的由访客送进来
+      const target = deskOf(h.toSession)
+      const to = target ? { x: target.x + DESK_W / 2 + 12, y: target.y + 40 } : { x: layout.board.x + 120, y: layout.board.y + layout.board.h + 4 }
+      const sender = byId.get(h.fromSession) && byId.get(h.fromSession).state !== 'offline' ? person(h.fromSession, byId.get(h.fromSession)) : null
+      const walker = sender || person(`visitor-${h.id}`, null)
+      walker.carry = true
+      walkTo(walker, to, p => {
+        p.carry = false; p.wait = 1500
+        const r = people.get(h.toSession); if (r) { r.bubble = '!'; r.bubbleUntil = Date.now() + 8000 }
+        if (p.visitor) walkTo(p, layout.door, q => { q.gone = true })
+        else { const home = homeOf(p); if (home) walkTo(p, home) }
+      })
+    } else if (before && before !== h.status && h.status === 'done') {
+      // 做完:收件的人走回去交给发出的人,发出的人头上一个 ✓
+      const doer = people.get(h.toSession), back = deskOf(h.fromSession)
+      if (doer && back) {
+        doer.carry = true
+        walkTo(doer, { x: back.x + DESK_W / 2 + 12, y: back.y + 40 }, p => {
+          p.carry = false; p.wait = 1200
+          const s = people.get(h.fromSession); if (s) { s.bubble = '✓'; s.bubbleUntil = Date.now() + 8000 }
+          const home = homeOf(p); if (home) walkTo(p, home)
+        })
+      }
+    }
+  }
+}
+
+// ---------- 画 ----------
+function px(x, y, w, h, color) { ctx.fillStyle = color; ctx.fillRect(Math.round(x), Math.round(y), w * P, h * P) }
+function drawPerson(p, emp, t) {
+  const walking = p.path.length > 0
+  const sitting = !walking && emp && homeOf(p) && Math.abs(p.x - homeOf(p).x) < 2 && Math.abs(p.y - homeOf(p).y) < 2
+  const x = p.x, y = p.y + (walking ? (Math.floor(t / 120) % 2) : 0)
+  ctx.globalAlpha = emp && emp.state === 'offline' ? 0.35 : 1
+  px(x + 2 * P, y, 6, 2, p.hair)                         // 头发
+  px(x + 2 * P, y + 2 * P, 6, 4, C.skin)                 // 脸
+  px(x + 3 * P, y + 3 * P, 1, 1, C.text); px(x + 6 * P, y + 3 * P, 1, 1, C.text)
+  px(x + 1 * P, y + 6 * P, 8, 6, p.visitor ? '#9A9A9A' : p.color) // 身体
+  const typing = sitting && emp && emp.state === 'busy'
+  const arm = typing ? (Math.floor(t / 150) % 2) : 0
+  px(x, y + (7 + arm) * P, 1, 4, C.skin2); px(x + 9 * P, y + (7 + (1 - arm)) * P, 1, 4, C.skin2)
+  if (!sitting) {
+    const step = walking ? Math.floor(t / 120) % 2 : 0
+    px(x + 2 * P, y + 12 * P, 2, 3 + step, C.ink); px(x + 6 * P, y + 12 * P, 2, 4 - step, C.ink)
+  }
+  if (p.carry) { px(x + 8 * P, y + 7 * P, 4, 5, C.paper); ctx.strokeStyle = C.border; ctx.strokeRect(x + 8 * P, y + 7 * P, 4 * P, 5 * P) }
+  ctx.globalAlpha = 1
+  // 上下文快满:冒汗
+  if (emp && emp.contextPct >= 70 && emp.state !== 'offline') {
+    const c = emp.contextPct >= 85 ? '#4A90D9' : '#8DB8E6'
+    px(x + 10 * P, y + (Math.floor(t / 300) % 3) * P, 1, 2, c)
+  }
+  // 头上的泡泡
+  const bubble = p.bubbleUntil > Date.now() ? p.bubble : p.standing || ''
+  if (bubble) {
+    const bx = x + 10, by = y - 26
+    ctx.fillStyle = '#fff'; ctx.strokeStyle = C.ink; ctx.lineWidth = 1.5
+    ctx.beginPath(); ctx.roundRect(bx, by, 22, 20, 5); ctx.fill(); ctx.stroke()
+    ctx.fillStyle = bubble === '!' ? C.warn : bubble === '?' ? C.red : bubble === '✓' ? C.pos : C.ink
+    ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(bubble, bx + 11, by + 15)
+  }
+}
+function label(text, x, y, size, color, weight, max) {
+  ctx.font = `${weight || 400} ${size}px 'Segoe UI','Microsoft YaHei',sans-serif`
+  ctx.fillStyle = color; ctx.textAlign = 'left'
+  let s = text
+  if (max && ctx.measureText(s).width > max) { while (s.length > 1 && ctx.measureText(`${s}…`).width > max) s = s.slice(0, -1); s += '…' }
+  ctx.fillText(s, x, y)
+}
+
+function draw(t) {
+  const floor = floorNow()
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  if (!floor || !layout) { label('还没有楼层:在项目的 Claude 窗口里用 /hub 开启指挥台', 30, 60, 15, C.muted); return }
+  // 地板
+  ctx.fillStyle = C.floor; ctx.fillRect(0, 0, layout.width, layout.height)
+  for (let gx = 0; gx < layout.width; gx += 24) for (let gy = 0; gy < layout.height; gy += 24)
+    if ((gx + gy) / 24 % 2 === 0) { ctx.fillStyle = C.floor2; ctx.fillRect(gx, gy, 24, 24) }
+  // 任务看板
+  const b = layout.board
+  ctx.fillStyle = '#fff'; ctx.fillRect(b.x, b.y, b.w, b.h); ctx.strokeStyle = C.wood; ctx.lineWidth = 4; ctx.strokeRect(b.x, b.y, b.w, b.h)
+  label('任务看板', b.x + 10, b.y + 20, 12, C.ink, 700)
+  tasksOf(floor).slice(0, 5).forEach((row, i) => {
+    label(row.tag.replace(/^任务 · /, ''), b.x + 10, b.y + 40 + i * 18, 12, C.text, 400, 150)
+    label(`${row.done}/${row.total}`, b.x + 170, b.y + 40 + i * 18, 12, row.done === row.total ? C.pos : C.subtle, 600)
+  })
+  if (tasksOf(floor).length === 0) label('还没有进行中的任务', b.x + 10, b.y + 42, 12, C.subtle)
+  // 咖啡机
+  const cf = layout.coffee
+  px(cf.x, cf.y - 30, 8, 10, C.ink); px(cf.x + 2 * P, cf.y - 24, 4, 2, C.red); label('咖啡', cf.x - 2, cf.y + 2, 11, C.subtle)
+  // 门
+  px(layout.door.x, layout.door.y - 20, 5, 16, C.woodDark); label('门口', layout.door.x, layout.door.y + 42, 11, C.subtle)
+  // 老板室
+  const bo = layout.boss
+  ctx.fillStyle = C.boss; ctx.fillRect(bo.x, bo.y, bo.w, bo.h); ctx.strokeStyle = C.red; ctx.lineWidth = 2; ctx.strokeRect(bo.x, bo.y, bo.w, bo.h)
+  label('老板室', bo.x + 10, bo.y + 20, 13, C.red, 700)
+  const asked = data.floors.reduce((n, f) => n + f.decisions.length, 0)
+  label(asked ? `${asked} 件等你决定(右边回答)` : '没有要你决定的事', bo.x + 10, bo.y + 40, 12, asked ? C.red : C.subtle)
+  px(bo.x + bo.w - 80, bo.y + 56, 16, 6, C.wood)
+  // 房间
+  for (const r of layout.rooms) {
+    ctx.fillStyle = '#FBFAF7'; ctx.fillRect(r.x, r.y, r.w, r.h)
+    ctx.strokeStyle = C.wall; ctx.lineWidth = 6; ctx.strokeRect(r.x, r.y, r.w, r.h)
+    ctx.fillStyle = hue(r.name); ctx.fillRect(r.x, r.y, r.w, 6)
+    label(r.name, r.x + 12, r.y + 24, 13, C.ink, 700, r.w - 24)
+    // 椅子
+    for (const d of r.desks) px(d.x + 22, d.y + 26, 10, 9, '#6E7B88')
+  }
+  const byId = new Map(floor.employees.map(e => [e.sessionId, e]))
+  const list = [...people.values()].filter(p => !p.gone && (p.visitor || byId.has(p.id))).sort((a, b) => a.y - b.y)
+  const seated = p => !p.path.length && homeOf(p) && Math.abs(p.x - homeOf(p).x) < 2 && Math.abs(p.y - homeOf(p).y) < 2
+  const show = p => { const emp = byId.get(p.id); return !(emp && emp.state === 'offline' && !p.path.length) }
+  // 坐着的人先画,桌子盖在他们腿上
+  for (const p of list) if (seated(p) && show(p)) drawPerson(p, byId.get(p.id), t)
+  for (const r of layout.rooms) {
+    for (const d of r.desks) {
+      const emp = byId.get(d.id)
+      const off = emp && emp.state === 'offline'
+      ctx.globalAlpha = off ? 0.45 : 1
+      const on = emp && emp.state === 'busy' && Math.floor(t / 400) % 2
+      px(d.x + 64, d.y + 22, 12, 9, C.ink); px(d.x + 67, d.y + 25, 10, 6, on ? C.screenOn : C.screen) // 屏幕
+      px(d.x + 76, d.y + 49, 4, 2, C.ink)
+      px(d.x + 10, d.y + 54, 33, 4, C.wood)                          // 桌面
+      px(d.x + 14, d.y + 66, 2, 5, C.woodDark); px(d.x + 10 + 29 * P, d.y + 66, 2, 5, C.woodDark)
+      ctx.globalAlpha = 1
+      if (emp) {
+        if (emp.contextPct !== undefined && !off) {
+          const c = emp.contextPct >= 85 ? C.red : emp.contextPct >= 70 ? C.warn : C.border
+          ctx.fillStyle = C.line; ctx.fillRect(d.x + 12, d.y + 86, DESK_W - 30, 4)
+          ctx.fillStyle = c; ctx.fillRect(d.x + 12, d.y + 86, (DESK_W - 30) * Math.min(100, emp.contextPct) / 100, 4)
+        }
+        label(emp.label.replace(`${emp.department} · `, ''), d.x + 12, d.y + 104, 12, C.text, 600, DESK_W - 20)
+        const sub = emp.state === 'offline' ? '离线' : emp.taskTag ? emp.taskTag.replace(/^任务 · /, '') : emp.state === 'busy' ? '工作中' : '空闲'
+        label(sub, d.x + 12, d.y + 119, 11, emp.taskTag && !off ? C.ink : C.subtle, emp.taskTag ? 600 : 400, DESK_W - 20)
+      }
+    }
+  }
+  for (const p of list) if (!seated(p) && show(p)) drawPerson(p, byId.get(p.id), t)
+}
+
+function tasksOf(floor) {
+  const tags = [...new Set(floor.handoffs.map(h => h.taskTag).filter(Boolean))]
+  return tags.map(tag => {
+    const items = floor.handoffs.filter(h => h.taskTag === tag)
+    return { tag, done: items.filter(h => h.status === 'done').length, total: items.length, open: items.filter(h => h.status === 'waiting' || h.status === 'accepted') }
+  }).filter(r => r.open.length > 0)
+}
+
+// ---------- 每一帧:走路、喝咖啡、去老板室 ----------
+function tick(t) {
+  const floor = floorNow()
+  if (floor && layout) {
+    const byId = new Map(floor.employees.map(e => [e.sessionId, e]))
+    const askers = new Set(floor.decisions.map(d => d.fromSession))
+    for (const emp of floor.employees) {
+      if (emp.state === 'offline') continue
+      const p = person(emp.sessionId, emp)
+      if (p.path.length || p.wait > 0) continue
+      const home = homeOf(p)
+      // 等老板决定:站到老板室门口
+      if (askers.has(emp.sessionId)) {
+        const spot = { x: layout.boss.x - 40 - (p.id.charCodeAt(0) % 4) * 26, y: layout.boss.y + layout.boss.h - 40 }
+        if (Math.abs(p.x - spot.x) > 2 || Math.abs(p.y - spot.y) > 2) walkTo(p, spot)
+        p.standing = '?'
+        continue
+      }
+      p.standing = ''
+      if (home && (Math.abs(p.x - home.x) > 2 || Math.abs(p.y - home.y) > 2) && !p.atCoffee) { walkTo(p, home); continue }
+      // 空闲的偶尔去倒咖啡;两个人碰上就聊两句
+      if (emp.state === 'idle' && Date.now() > p.nextCoffee) {
+        p.nextCoffee = Date.now() + 25000 + Math.random() * 40000
+        const spot = { x: layout.coffee.x + 30 + Math.random() * 60, y: layout.coffee.y - 20 }
+        walkTo(p, spot, q => {
+          q.atCoffee = true; q.wait = 6000
+          const mate = [...people.values()].find(o => o !== q && o.atCoffee)
+          if (mate) { q.bubble = '…'; q.bubbleUntil = Date.now() + 4000; mate.bubble = '哈'; mate.bubbleUntil = Date.now() + 4000 }
+          setTimeout(() => { q.atCoffee = false; const h = homeOf(q); if (h) walkTo(q, h) }, 6000)
+        })
+      }
+    }
+  }
+  for (const p of people.values()) {
+    if (p.wait > 0) { p.wait -= 16; continue }
+    const next = p.path[0]
+    if (!next) continue
+    const dx = next.x - p.x, dy = next.y - p.y, dist = Math.hypot(dx, dy), speed = 2.2
+    if (dist <= speed) { p.x = next.x; p.y = next.y; p.path.shift(); if (next.then) next.then(p) }
+    else { p.x += dx / dist * speed; p.y += dy / dist * speed }
+  }
+  draw(t)
+  requestAnimationFrame(tick)
+}
+
+// ---------- 右边:能按的都在这里 ----------
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+const ago = at => { const m = Math.floor((Date.now() - at) / 60000); return m < 1 ? '刚刚' : m < 60 ? `${m} 分钟前` : m < 1440 ? `${Math.floor(m / 60)} 小时前` : `${Math.floor(m / 1440)} 天前` }
+function renderSide() {
+  const floor = floorNow()
+  const side = document.getElementById('side')
+  const parts = []
+  // 老板室:所有楼层要你决定的事
+  const asked = data.floors.flatMap(f => f.decisions.map(d => ({ ...d, floor: f.key, project: f.project })))
+  parts.push(`<h2>老板室 · 等你决定 ${asked.length || ''}</h2>`)
+  if (!asked.length) parts.push('<div class="empty">没有要你决定的事。</div>')
+  for (const d of asked) {
+    const sent = pending.has(`answer:${d.id}`) || pending.has(`close-decision:${d.id}`)
+    parts.push(`<div class="card warn"><div class="s">${esc(d.project)} · ${esc(d.from)} · ${ago(d.createdAt)}</div><div class="t">${esc(d.question)}</div>
+      ${d.context ? `<div class="s">${esc(d.context.slice(0, 160))}</div>` : ''}
+      ${sent ? '<div class="sent">已送出,等那个窗口取走…</div>' : `<div class="row">${d.options.map((o, i) => `<button class="${i === 0 ? 'p' : ''}" data-act="answer" data-floor="${d.floor}" data-id="${esc(d.id)}" data-answer="${esc(o)}">${esc(o)}</button>`).join('')}</div>
+      <div class="row"><input placeholder="${d.options.length ? '或者写你的回答…' : '写你的回答…'}" data-input="${esc(d.id)}"><button data-act="answer-text" data-floor="${d.floor}" data-id="${esc(d.id)}">回答</button>
+      <button class="plain" data-act="close-decision" data-floor="${d.floor}" data-id="${esc(d.id)}">已在聊天里回答</button></div>`}</div>`)
+  }
+  if (floor) {
+    const live = floor.employees.filter(e => e.state !== 'offline')
+    const waiting = floor.handoffs.filter(h => h.status === 'waiting')
+    parts.push(`<h2>${esc(floor.project)} · 等接手 ${waiting.length || ''}</h2>`)
+    if (!waiting.length) parts.push('<div class="empty">没有在等的交接。</div>')
+    for (const h of waiting) {
+      const others = live.filter(e => e.department === h.to && e.sessionId !== h.toSession)
+      const sent = pending.has(`accept:${h.id}`) || pending.has(`decline:${h.id}`) || pending.has(`reassign:${h.id}`)
+      const receiverOnline = live.some(e => e.sessionId === h.toSession) || h.toTask
+      parts.push(`<div class="card warn"><div class="s">${h.taskTag ? `「${esc(h.taskTag)}」 · ` : ''}${esc(h.from)} → ${esc(h.toLabel)} · ${ago(h.createdAt)}</div><div class="t">${esc(h.title)}</div>
+        ${sent ? '<div class="sent">已送出,5 秒内由对应窗口执行…</div>' : `<div class="row"><button class="p" data-act="accept" data-floor="${floor.key}" data-id="${esc(h.id)}">接手,开始做</button>
+        <button data-act="decline" data-floor="${floor.key}" data-id="${esc(h.id)}">退回</button>
+        ${others.length ? `<select data-act="reassign" data-floor="${floor.key}" data-id="${esc(h.id)}"><option value="">改派给…</option>${others.map(e => `<option value="${esc(e.sessionId)}">${esc(e.label)}</option>`).join('')}</select>` : ''}</div>
+        ${receiverOnline ? '' : '<div class="s">收件的窗口现在没开:接手要等它开着才会执行</div>'}`}</div>`)
+    }
+    parts.push(`<h2>员工 ${live.length}</h2>`)
+    const shifting = new Set(floor.shifts.filter(s => s.status !== 'claimed').map(s => s.fromSession))
+    for (const s of floor.shifts) parts.push(`<div class="s" style="margin-bottom:6px">${esc(s.status === 'claimed' ? `${s.claimedName || '新员工'} 接了 ${s.from} 的班` : s.status === 'written' ? `${s.from} 已交班,等人接班` : `${s.from} 正在写交班笔记…`)}</div>`)
+    for (const e of live) {
+      const c = e.contextPct
+      const color = c >= 85 ? 'var(--red)' : c >= 70 ? 'var(--warn)' : 'var(--subtle)'
+      const sent = pending.has(`shift:${e.sessionId}`) || shifting.has(e.sessionId)
+      parts.push(`<div class="card"><div class="row" style="margin-top:0;justify-content:space-between"><span class="t">${esc(e.label)}</span>
+        <span class="ctx" style="color:${color}">${c !== undefined ? `上下文 ${c}%` : ''}</span></div>
+        <div class="s">${e.state === 'busy' ? '工作中' : '空闲'}${e.taskTag ? ` · 在做「${esc(e.taskTag)}」` : ''} · ${esc(e.last || '')}</div>
+        ${sent ? '<div class="sent">换班中…</div>' : `<div class="row"><button ${c >= 85 ? 'class="p"' : ''} data-act="shift" data-floor="${floor.key}" data-id="${esc(e.sessionId)}">换班</button></div>`}</div>`)
+    }
+    const tasks = tasksOf(floor)
+    if (tasks.length) {
+      parts.push('<h2>进行中的任务</h2>')
+      for (const r of tasks) parts.push(`<div class="card"><div class="t">${esc(r.tag)}</div><div class="s">${r.done}/${r.total} 做完 · ${r.open.map(h => `${esc(h.toLabel)}${h.status === 'waiting' ? '等接手' : '在做'}`).join('、')}</div></div>`)
+    }
+  }
+  parts.push('<footer>按钮会写进看板,对应的 Claude 窗口 5 秒内照着做。数据只在这台电脑上。</footer>')
+  // 正在输入回答时不重画,免得打的字被冲掉
+  if (side.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return
+  // 内容没变就不动:整块换掉会吃掉正在按的那一下
+  const html = parts.join('')
+  if (html === side.dataset.last) return
+  side.dataset.last = html
+  side.innerHTML = html
+}
+document.getElementById('side').addEventListener('click', ev => {
+  const el = ev.target.closest('button[data-act]')
+  if (!el) return
+  const act = el.dataset.act, floor = el.dataset.floor, id = el.dataset.id
+  if (act === 'answer') post({ floor, kind: 'answer', decision: id, answer: el.dataset.answer })
+  if (act === 'answer-text') {
+    const input = document.querySelector(`input[data-input="${CSS.escape(id)}"]`)
+    if (input && input.value.trim()) { input.blur(); post({ floor, kind: 'answer', decision: id, answer: input.value.trim() }) }
+  }
+  if (act === 'close-decision') post({ floor, kind: 'close-decision', decision: id })
+  if (act === 'accept') post({ floor, kind: 'accept', handoff: id })
+  if (act === 'decline') post({ floor, kind: 'decline', handoff: id })
+  if (act === 'shift' && confirm('让这个员工写交班笔记、然后退休?')) post({ floor, kind: 'shift', session: id })
+})
+document.getElementById('side').addEventListener('change', ev => {
+  const el = ev.target
+  if (el.dataset.act === 'reassign' && el.value) post({ floor: el.dataset.floor, kind: 'reassign', handoff: el.dataset.id, session: el.value })
+})
+
+// 鼠标指着人或工位:看详情
+canvas.addEventListener('mousemove', ev => {
+  const floor = floorNow()
+  if (!floor || !layout) return
+  const r = canvas.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top
+  const hit = layout.rooms.flatMap(room => room.desks).find(d => x >= d.x && x <= d.x + DESK_W && y >= d.y && y <= d.y + DESK_H)
+  const p = [...people.values()].find(q => !q.visitor && x >= q.x - 4 && x <= q.x + 34 && y >= q.y - 4 && y <= q.y + 50)
+  const emp = floor.employees.find(e => e.sessionId === (p ? p.id : hit ? hit.id : ''))
+  if (!emp) { tip.style.display = 'none'; return }
+  const plan = emp.plan ? `<br>第 ${Math.min(emp.plan.done + 1, emp.plan.total)}/${emp.plan.total} 步:${esc(emp.plan.current)}` : ''
+  tip.innerHTML = `<b>${esc(emp.label)}</b> · ${emp.state === 'busy' ? '工作中' : emp.state === 'idle' ? '空闲' : '离线'}${emp.taskTag ? `<br>在做「${esc(emp.taskTag)}」` : ''}${plan}<br>${esc(emp.last || '')} · ${ago(emp.at)}${emp.contextPct !== undefined ? `<br>上下文 ${emp.contextPct}%` : ''}`
+  tip.style.display = 'block'; tip.style.left = `${x + 16}px`; tip.style.top = `${y + 10}px`
+})
+canvas.addEventListener('mouseleave', () => { tip.style.display = 'none' })
+
+// ---------- 楼层切换、新数据 ----------
+function renderFloors() {
+  const el = document.getElementById('floors')
+  el.innerHTML = data.floors.map(f => {
+    const busy = f.employees.filter(e => e.state === 'busy').length
+    const wait = f.handoffs.filter(h => h.status === 'waiting').length + f.decisions.length
+    return `<button class="floor ${f.key === current ? 'on' : ''}" data-floor="${f.key}">${esc(f.project)}<span class="n">${busy} 忙${wait ? ` · ${wait} 等你` : ''}</span></button>`
+  }).join('')
+  const floor = floorNow()
+  const stale = floor && data.now - floor.at > 30000
+  document.getElementById('stale').textContent = stale ? `这层楼现在没有窗口开着,画面停在 ${ago(floor.at)}` : ''
+}
+document.getElementById('floors').addEventListener('click', ev => {
+  const el = ev.target.closest('[data-floor]')
+  if (!el) return
+  current = el.dataset.floor; localStorage.setItem('hub-floor', current)
+  people.clear(); seenHandoffs.clear(); firstLoad = true
+  onData()
+})
+function onData() {
+  const floor = floorNow()
+  // 送出去的按钮,看板上已经变了就不再显示「已送出」
+  for (const id of [...pending]) {
+    const [kind, ref] = id.split(':')
+    const all = data.floors
+    const still = kind === 'answer' || kind === 'close-decision' ? all.some(f => f.decisions.some(d => d.id === ref))
+      : kind === 'shift' ? all.some(f => f.employees.some(e => e.sessionId === ref && e.state !== 'offline') && !f.shifts.some(s => s.fromSession === ref))
+      : all.some(f => f.handoffs.some(h => h.id === ref && h.status === 'waiting'))
+    if (!still) pending.delete(id)
+  }
+  const width = Math.max(700, document.getElementById('stage').clientWidth - 2)
+  if (floor) {
+    layout = buildLayout(floor, width)
+    canvas.width = layout.width; canvas.height = Math.max(layout.height, document.getElementById('stage').clientHeight)
+    react(floor)
+    for (const e of floor.employees) if (e.state !== 'offline') person(e.sessionId, e)
+  } else layout = null
+  firstLoad = false
+  renderFloors(); renderSide()
+}
+window.addEventListener('resize', () => onData())
+poll(); setInterval(poll, 2000)
+requestAnimationFrame(tick)
+</script>
+</body>
+</html>

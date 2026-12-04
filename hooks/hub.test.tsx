@@ -713,3 +713,32 @@ test('换班(旧窗口这边):老板按了换班就送指令写笔记;shift_note
   const section = ((await $.prompt.compose(COMPOSE)) as any).sections.find((one: any) => one.id === 'team-hub').text
   expect(section).toContain('已经交班')
 })
+
+test('办公室网页:每 5 秒写这层楼的快照;网页按的「接手」由收件窗口取走照做,别的窗口不碰', async ($, on) => {
+  const clock = mock.clock(on, { now: Date.now() })
+  const disk = setup(on, { departments: { 代码部门: '页面', 设计部门: '设计' } })
+  const OFFICE = 'C:/home/.claude/team-hub/office'
+  disk.status('sess-d1', { name: '设计部门', seat: 1, taskTag: '任务 · Meta' })
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as any)
+  await $.command.run({ command: 'hub-name', args: '代码部门' } as any)
+  disk.handoff('H-w', { from: '设计部门', fromSession: 'sess-d1', to: '代码部门', toSession: ME, assigned: true, taskTag: '任务 · Meta' })
+  disk.handoff('H-other', { from: '设计部门', fromSession: 'sess-d1', to: '设计部门', toSession: 'sess-d1', assigned: true })
+  disk.files.set(`${OFFICE}/actions/A-1.json`, JSON.stringify({ floor: 'C-proj', kind: 'accept', handoff: 'H-w' }))
+  disk.files.set(`${OFFICE}/actions/A-2.json`, JSON.stringify({ floor: 'C-proj', kind: 'accept', handoff: 'H-other' }))
+  disk.files.set(`${OFFICE}/actions/A-3.json`, JSON.stringify({ floor: 'other-project', kind: 'decline', handoff: 'H-w' }))
+  await clock.advance(5000)
+
+  const floor = JSON.parse(disk.files.get(`${OFFICE}/floor-C-proj.json`) ?? '{}')
+  expect(floor.project).toBe('proj')
+  expect(floor.employees.map((one: any) => one.label).sort()).toEqual(['代码部门', '设计部门'])
+  expect(floor.handoffs.find((one: any) => one.id === 'H-w')).toMatchObject({ taskTag: '任务 · Meta', toLabel: '代码部门' })
+
+  expect(disk.queued('H-w').status).toBe('accepted')
+  expect(disk.prompts.at(-1)).toContain('【接手交接 H-w】')
+  expect(JSON.parse(disk.files.get(`${OFFICE}/actions/A-1.json`) ?? '{}')).toMatchObject({ claimedBy: ME })
+  expect(JSON.parse(disk.files.get(`${OFFICE}/actions/A-1.json`) ?? '{}').doneAt).toBeDefined()
+  // 不是交给我的、别的楼层的:不碰
+  expect(disk.queued('H-other').status).toBe('waiting')
+  expect(JSON.parse(disk.files.get(`${OFFICE}/actions/A-2.json`) ?? '{}').claimedBy).toBeUndefined()
+  expect(disk.queued('H-w').status).not.toBe('declined')
+})
