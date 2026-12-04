@@ -26,6 +26,10 @@ export type HubStatus = {
   lastDone?: { at: number; ms: number; task: string }
   // 老板在离线卡片上按 × 收起的时间;那个窗口又开工(重新报到)就自动回来
   hiddenAt?: number
+  // 同一个部门可以开好几个窗口(员工):第几号员工,加入时取最小的空位,之后不变
+  seat?: number
+  // 这个员工手上那件事属于哪个任务(接手交接时带过来的),面板上写「在做『…』」
+  taskTag?: string
 }
 
 // 等老板拍板的事:AI 用 ask_decision 登记,面板最上面列出来,老板回答后把答案送回那个窗口
@@ -63,6 +67,11 @@ export type HubHandoff = {
   toTask?: boolean
   // 从队列里清掉的时间:面板不再显示,文件留着当存档(插件删不了文件)
   clearedAt?: number
+  // 属于哪个任务(最早是哪个任务窗口交出来的):一路交接下去都带着,同一个任务的后续优先派给做过的员工
+  taskTag?: string
+  // 1.4.0 起:派给了部门里的某一个员工(toSession),只有他收得到;他的窗口离线了,同部门其他员工才看得到
+  // 没有这个字段的旧交接照旧按部门名认
+  assigned?: boolean
 }
 
 // 一个项目的看板:有这个文件 = 这个项目开了指挥台
@@ -72,6 +81,8 @@ export type HubBoard = {
   createdAt: number
   // 部门名称 → 一句话分工
   departments: Record<string, { duty: string }>
+  // 并掉的部门 → 并进哪个部门:那些窗口下次报到时自动改成新部门的员工
+  aliases?: Record<string, string>
 }
 
 declare module 'claude-code' {
@@ -93,6 +104,8 @@ declare module 'claude-code' {
       taskLabel: string
       replied: string[]
       repliesPending: string[]
+      currentTag: string
+      reassigning: string
     }
   }
 }

@@ -560,3 +560,102 @@ test('交接给任务窗口:按名字认交过事的任务窗口;部门名优先
   const miss = buildHandoff(depts, me, { to: '官网', title: 't', body: 'b' }, {}, [])
   expect(miss.item).toBeUndefined()
 })
+
+test('一个部门几个员工:同任务派回做过的员工,否则派给空闲的;任务窗口交出去的任务就是它自己', async () => {
+  const now = Date.now()
+  const team = [
+    { sessionId: 'sess-c1', name: '代码部门', seat: 1, state: 'busy', last: '', at: now, seen: now },
+    { sessionId: 'sess-c2', name: '代码部门', seat: 2, state: 'idle', last: '', at: now, seen: now },
+    { sessionId: 'sess-sql', name: 'SQL 数据部门', seat: 1, state: 'idle', last: '', at: now, seen: now },
+  ] as any
+  const me = { sessionId: 'sess-sql', name: 'SQL 数据部门' }
+  // 没有任务标签:给空闲的员工2
+  const fresh = buildHandoff(team, me, { to: '代码部门', title: 't', body: 'b' }, {}, [], { now })
+  expect(fresh.item).toMatchObject({ to: '代码部门', toSession: 'sess-c2', assigned: true })
+  expect(fresh.text).toContain('代码部门 · 员工2')
+  // 同一个任务之前是员工1做的:就算他在忙也还给他
+  const before = [{ id: 'H-0', from: 'x', fromSession: 'x', to: '代码部门', toSession: 'sess-c1', title: 't', body: 'b', status: 'done', taskTag: '任务 · Meta 页面', createdAt: now, updatedAt: now }] as any
+  const sticky = buildHandoff(team, me, { to: '代码部门', title: 't', body: 'b' }, {}, [], { now, handoffs: before, tag: '任务 · Meta 页面' })
+  expect(sticky.item).toMatchObject({ toSession: 'sess-c1', taskTag: '任务 · Meta 页面' })
+  // 写明 task 参数的照写的算
+  const named = buildHandoff(team, me, { to: '代码部门', title: 't', body: 'b', task: '任务 · 官网' }, {}, [], { now, tag: '任务 · Meta 页面' })
+  expect(named.item?.taskTag).toBe('任务 · 官网')
+  // 任务窗口交出去:任务就是它自己
+  const fromTask = buildHandoff(team, { sessionId: 'sess-t', name: '任务 · 官网', isTask: true }, { to: '代码', title: 't', body: 'b' }, {}, [], { now })
+  expect(fromTask.item).toMatchObject({ taskTag: '任务 · 官网', fromTask: true, to: '代码部门' })
+  // 整个部门都离线:给最近在线的那个,照样写进去
+  const away = team.map((one: any) => ({ ...one, state: 'offline' }))
+  away[0].seen = now - 1000
+  away[1].seen = now - 9000
+  const offline = buildHandoff(away, me, { to: '代码部门', title: 't', body: 'b' }, {}, [], { now })
+  expect(offline.item?.toSession).toBe('sess-c1')
+})
+
+test('员工:派给同事的交接不弹给我;同事离线了我能替他接,接了任务标签跟着走、再交出去也带着;做完收起', async ($, on) => {
+  const clock = mock.clock(on, { now: Date.now() })
+  const disk = setup(on, { departments: { 代码部门: '页面', 'SQL 数据部门': '数据' } })
+  on('prompt.compose', () => ({ sections: [{ id: 'base', text: 'base', scope: 'shared' }] }) as any)
+  disk.status('sess-c1', { name: '代码部门', seat: 1 })
+  disk.status('sess-sql', { name: 'SQL 数据部门', seat: 1 })
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as any)
+  await $.command.run({ command: 'hub-name', args: '代码部门' } as any)
+  expect(disk.mine().seat).toBe(2)
+
+  // 派给员工1 的:我这边不弹
+  disk.handoff('H-c1', { to: '代码部门', toSession: 'sess-c1', assigned: true, taskTag: '任务 · Meta 页面' })
+  await clock.advance(5000)
+  expect(disk.toasts.some(t => t.includes('标题 H-c1'))).toBe(false)
+
+  // 面板上能改派给我
+  const pane = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'Pane', requestId: 'team-hub', props: PANE_PROPS })
+  expect(svgOf(await pane.drawn())).toContain('代码部门 · 员工1')
+  await pane.select({ key: 're-H-c1', value: ME } as any)
+  await pane.unmount()
+  expect(disk.queued('H-c1')).toMatchObject({ toSession: ME, assigned: true })
+  await clock.advance(5000)
+  expect(disk.toasts.some(t => t.includes('标题 H-c1'))).toBe(true)
+  disk.handoff('H-c1', { to: '代码部门', toSession: ME, assigned: true, status: 'declined' })
+
+  // 派给员工1、他离线了:我也看得到,接了就算我的
+  disk.handoff('H-away', { to: '代码部门', toSession: 'sess-c1', assigned: true, taskTag: '任务 · 官网' })
+  disk.status('sess-c1', { name: '代码部门', seat: 1, seen: Date.now() - 10 * 60000, at: Date.now() - 10 * 60000 })
+  const pane2 = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'Pane', requestId: 'team-hub', props: PANE_PROPS })
+  await pane2.press({ key: 'ok-H-away' } as any)
+  await pane2.unmount()
+  expect(disk.queued('H-away')).toMatchObject({ status: 'accepted', toSession: ME })
+  await $.tool.call({ tool: 'Read', file_path: 'a.py' } as any)
+  expect(disk.mine().taskTag).toBe('任务 · 官网')
+
+  // 再交给数据部门:任务标签带过去
+  const out = await $.tool.call({ tool: 'mcp__team-hub__handoff', to: 'SQL', title: '要一个取数函数', body: '见下' } as any)
+  const id = /H-\d{8}-\d{4}-[a-z0-9]{4}/.exec(JSON.stringify(out))?.[0] ?? ''
+  expect(disk.queued(id)).toMatchObject({ to: 'SQL 数据部门', toSession: 'sess-sql', taskTag: '任务 · 官网' })
+
+  const section = ((await $.prompt.compose(COMPOSE)) as any).sections.find((one: any) => one.id === 'team-hub').text
+  expect(section).toContain('H-away:SQL 数据部门 交来的「标题 H-away」(任务「任务 · 官网」)')
+
+  await $.tool.call({ tool: 'mcp__team-hub__handoff_done', id: 'H-away' } as any)
+  await $.tool.call({ tool: 'Read', file_path: 'a.py' } as any)
+  expect(disk.mine().taskTag).toBeUndefined()
+})
+
+test('/hub-merge:代码部门2 并进代码部门,那个窗口变成代码部门的员工,部门名单不再列旧名', async ($, on) => {
+  mock.clock(on, { now: Date.now() })
+  const disk = setup(on, { departments: { 代码部门: '页面', 代码部门2: '' } })
+  disk.status('sess-c1', { name: '代码部门', seat: 1 })
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as any)
+  await $.command.run({ command: 'hub-name', args: '代码部门2' } as any)
+  const said = await $.command.run({ command: 'hub-merge', args: '代码部门2 | 代码部门' } as any)
+  expect(JSON.stringify(said)).toContain('已把「代码部门2」并进「代码部门」')
+  const board = JSON.parse(disk.files.get(`${BOARD}/board.json`) ?? '{}')
+  expect(Object.keys(board.departments)).toEqual(['代码部门'])
+  expect(board.aliases).toEqual({ 代码部门2: '代码部门' })
+  // 这个窗口下次报到就改名,拿空着的员工号
+  await $.tool.call({ tool: 'Read', file_path: 'a.py' } as any)
+  expect(disk.mine()).toMatchObject({ name: '代码部门', seat: 2 })
+  const pane = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'Pane', requestId: 'team-hub', props: PANE_PROPS })
+  const drawn = svgOf(await pane.drawn())
+  expect(drawn).toContain('代码部门 · 员工2')
+  expect(drawn).toContain('代码部门 · 员工1')
+  await pane.unmount()
+})

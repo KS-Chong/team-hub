@@ -18,7 +18,9 @@ import {
   acceptPrompt,
   answerPrompt,
   buildHandoff,
+  employeeLabel,
   knownTaskWindows,
+  tagOf,
   newDecisionId,
   rulesText,
   taskLabelFrom,
@@ -49,6 +51,10 @@ const taskLabel = atom({ plugin: 'team-hub', key: 'taskLabel' } as const, '')
 // 这个窗口交出去、已经有结果(做完 / 退回)并弹过提醒的交接;还没回来说「继续」的另记一份
 const replied = atom({ plugin: 'team-hub', key: 'replied' } as const, [] as string[])
 const repliesPending = atom({ plugin: 'team-hub', key: 'repliesPending' } as const, [] as string[])
+// 这个窗口手上那件事属于哪个任务(接手交接时带过来的);交出去的交接照样带上
+const currentTag = atom({ plugin: 'team-hub', key: 'currentTag' } as const, '')
+// 正在给哪一条交接改派员工
+const reassigning = atom({ plugin: 'team-hub', key: 'reassigning' } as const, '')
 
 const HANDOFF_FULL = `mcp__team-hub__${HANDOFF_TOOL}`
 const HANDOFF_DONE_FULL = `mcp__team-hub__${HANDOFF_DONE_TOOL}`
@@ -252,16 +258,42 @@ const trackSteps = async ($: EngineInterface, tool: string, input: Record<string
   }
 }
 
+// 员工号:同部门里一天内还在的员工占着的号不给,取最小的空位
+const freeSeat = async ($: EngineInterface, department: string, sessionId: string) => {
+  const used = new Set(
+    (await readStatuses($))
+      .filter(one => one.name === department && one.sessionId !== sessionId && Date.now() - (one.seen ?? one.at) < 24 * 3600000 && one.seat)
+      .map(one => one.seat as number),
+  )
+  let seat = 1
+  while (used.has(seat)) seat += 1
+  return seat
+}
+
 // 只有开了指挥台、而且这个窗口已经选了部门,才报到
 const report = async ($: EngineInterface, state: HubStatus['state'], action?: string, done?: HubStatus['lastDone']) => {
   try {
     if (action !== undefined) await update($, last, () => action)
-    const department = await read($, name)
-    if (!department || !(await loadBoard($))) return
+    let department = await read($, name)
+    const board = await loadBoard($)
+    if (!department || !board) return
     const sessionId = await $.session.id()
+    // 这个部门被并进别的部门了:改成那个部门的员工
+    const merged = board.aliases?.[department]
+    if (merged && merged !== department) {
+      department = merged
+      await update($, name, () => merged)
+      await $.store.set(`name:${sessionId}`, merged)
+    }
     const path = `${await statusDir($)}/${sessionId}.json`
+    const saved = await $.fs
+      .read(path)
+      .then(text => JSON.parse(String(text)) as HubStatus)
+      .catch(() => undefined)
     // 上一次做完的记录要留着,别的窗口靠它判断要不要提醒
-    const previous = done ?? (await $.fs.read(path).then(text => (JSON.parse(String(text)) as HubStatus).lastDone).catch(() => undefined))
+    const previous = done ?? saved?.lastDone
+    const seat = saved?.name === department && saved.seat ? saved.seat : await freeSeat($, department, sessionId)
+    const tag = await read($, currentTag)
     const startedAt = await read($, since)
     const mark = await read($, stepMark)
     const currentTask = await read($, task)
@@ -279,6 +311,8 @@ const report = async ($: EngineInterface, state: HubStatus['state'], action?: st
       stepMark: mark > 0 ? mark : undefined,
       typicalTurnMs: median(await readHistory($, await historyKey($, 'turns', department))),
       typicalStepMs: median(await readHistory($, await historyKey($, 'stepms', department))),
+      seat,
+      taskTag: tag || undefined,
     }
     await $.fs.write(path, JSON.stringify(status, null, 2))
   } catch {
@@ -300,8 +334,10 @@ const beat = async ($: EngineInterface) => {
 }
 
 // 选部门:选了已有的部门 = 接替那张卡片;新部门顺便记下分工
-const setName = async ($: EngineInterface, value: string, duty?: string) => {
+const setName = async ($: EngineInterface, wanted: string, duty?: string) => {
   const board = await enableBoard($)
+  // 选了并掉的旧部门名:直接当新部门的员工
+  const value = board.aliases?.[wanted] ?? wanted
   const known = board.departments[value]
   if (!known || (duty !== undefined && duty !== '')) {
     await saveBoard($, { ...board, departments: { ...board.departments, [value]: { duty: duty ?? known?.duty ?? '' } } })
@@ -353,9 +389,22 @@ const removeDepartment = async ($: EngineInterface, sessionId: string, departmen
   $.ui.toast(`已删除部门「${department}」`)
 }
 
-const loadAll = async ($: EngineInterface) => {
+// 把一个部门并进另一个:那些窗口下次报到就变成新部门的员工,旧名字不再列
+const mergeDepartment = async ($: EngineInterface, from: string, into: string) => {
+  const board = await loadBoard($)
+  if (!board || from === into) return '两个部门名要不一样。'
+  if (!board.departments[into]) return `没有叫「${into}」的部门。`
+  const { [from]: gone, ...rest } = board.departments
+  const aliases = Object.fromEntries(
+    Object.entries({ ...(board.aliases ?? {}), [from]: into }).map(([old, target]) => [old, target === from ? into : target]),
+  )
+  await saveBoard($, { ...board, departments: rest, aliases })
+  return gone ? `已把「${from}」并进「${into}」:那些窗口下次报到时会变成「${into}」的员工。` : `「${from}」不在部门名单上,已记下:以后选它的窗口会变成「${into}」的员工。`
+}
+
+const readStatuses = async ($: EngineInterface) => {
   const dir = await statusDir($)
-  if (!(await $.fs.exists(dir))) return []
+  if (!(await $.fs.exists(dir))) return [] as HubStatus[]
   const entries = (await $.fs.list(dir)).filter(one => one.kind === 'file' && one.name.endsWith('.json'))
   const all = await Promise.all(
     entries.map(one =>
@@ -365,20 +414,38 @@ const loadAll = async ($: EngineInterface) => {
         .catch(() => undefined),
     ),
   )
+  return all.filter((one): one is HubStatus => one !== undefined)
+}
+
+// 每个员工一张卡片:部门有人在线就只列在线的;全离线只留最近那一个
+const loadAll = async ($: EngineInterface) => {
+  const board = await loadBoard($)
+  const aliases = board?.aliases ?? {}
+  const order = Object.keys(board?.departments ?? {})
   const now = Date.now()
-  // 同一个部门开过新窗口:只留最近还在动的那张卡片
-  const byName = new Map<string, HubStatus>()
-  for (const one of all) {
-    if (one === undefined || !one.name || one.name.startsWith('未命名 ')) continue
+  const seen = (await readStatuses($))
+    .filter(one => one.name && !one.name.startsWith('未命名 '))
     // 老板收起过、之后那个窗口也没再报到:不列
-    if (one.hiddenAt && one.hiddenAt >= (one.seen ?? one.at)) continue
-    const live = withLiveness(one, now)
-    const kept = byName.get(live.name)
-    if (!kept || (live.seen ?? live.at) > (kept.seen ?? kept.at)) byName.set(live.name, live)
+    .filter(one => !(one.hiddenAt && one.hiddenAt >= (one.seen ?? one.at)))
+    .map(one => withLiveness({ ...one, name: aliases[one.name] ?? one.name }, now))
+  const kept: HubStatus[] = []
+  for (const department of new Set(seen.map(one => one.name))) {
+    const members = seen.filter(one => one.name === department)
+    const live = members.filter(one => one.state !== 'offline')
+    if (live.length > 0) kept.push(...live)
+    else {
+      const latest = members.sort((a, b) => b.at - a.at)[0]
+      if (latest && now - latest.at <= 24 * 3600000) kept.push(latest)
+    }
   }
-  return [...byName.values()]
-    .filter(one => !(one.state === 'offline' && now - one.at > 24 * 3600000))
-    .sort((a, b) => (a.state === 'offline' ? 1 : 0) - (b.state === 'offline' ? 1 : 0) || b.at - a.at)
+  const rank = (one: HubStatus) => (order.includes(one.name) ? order.indexOf(one.name) : order.length)
+  return kept.sort(
+    (a, b) =>
+      (a.state === 'offline' ? 1 : 0) - (b.state === 'offline' ? 1 : 0) ||
+      rank(a) - rank(b) ||
+      a.name.localeCompare(b.name) ||
+      (a.seat ?? 1) - (b.seat ?? 1),
+  )
 }
 
 // ---------- 交接队列 ----------
@@ -408,7 +475,13 @@ const saveHandoff = async ($: EngineInterface, item: HubHandoff) =>
 const visibleHandoffs = (list: HubHandoff[], now: number) =>
   list.filter(one => !one.clearedAt && !(ENDED.includes(one.status) && now - one.updatedAt > CLEAR_AFTER)).slice(0, 8)
 
-const myName = async ($: EngineInterface) => ({ sessionId: await $.session.id(), name: await read($, name) })
+// 我是谁 + 现在哪些窗口在线(派给某个员工的交接,他离线了同部门的人才看得到)
+type Me = { sessionId: string; name: string; live?: Set<string> }
+const myName = async ($: EngineInterface): Promise<Me> => ({
+  sessionId: await $.session.id(),
+  name: await read($, name),
+  live: new Set((await loadAll($)).filter(one => one.state !== 'offline').map(one => one.sessionId)),
+})
 
 // 交接 / 提问时写在「来自」那一栏的身份:选了部门就是部门,没选就是任务窗口
 const sender = async ($: EngineInterface) => {
@@ -419,15 +492,41 @@ const sender = async ($: EngineInterface) => {
   return { sessionId, name: label, isTask: true }
 }
 
-// 交给这个窗口的:按会话认,窗口重开过就按部门名认
-const isMine = (item: HubHandoff, me: { sessionId: string; name: string }) =>
-  item.toSession === me.sessionId || (me.name !== '' && item.to === me.name)
+// 交给这个窗口的:按会话认;旧交接(没派给某个员工)按部门名认;派给的员工离线了,还在等的同部门员工也收得到
+const isMine = (item: HubHandoff, me: Me) =>
+  item.toSession === me.sessionId ||
+  (me.name !== '' &&
+    item.to === me.name &&
+    (!item.assigned || (item.status === 'waiting' && me.live !== undefined && !me.live.has(item.toSession))))
 // 已接手、还没标完成的:每一轮写进系统提示,做完才记得 handoff_done
-const acceptedFor = async ($: EngineInterface, me: { sessionId: string; name: string }) =>
+const acceptedFor = async ($: EngineInterface, me: Me) =>
   (await loadHandoffs($))
     .filter(one => one.status === 'accepted' && isMine(one, me))
-    .map(one => ({ id: one.id, from: one.from, title: one.title, acceptedAgo: ago(one.updatedAt) }))
-const isSentByMe = (item: HubHandoff, me: { sessionId: string; name: string }) =>
+    .map(one => ({ id: one.id, from: one.from, title: one.title, acceptedAgo: ago(one.updatedAt), task: tagOf(one) }))
+
+// 接手了:收件人改成这个窗口(可能是替离线的同事接的),手上的任务换成这一条的任务
+const takeOver = async ($: EngineInterface, items: HubHandoff[]) => {
+  const me = await $.session.id()
+  const now = Date.now()
+  for (const one of items) await saveHandoff($, { ...one, status: 'accepted', toSession: me, updatedAt: now })
+  const tag = [...items].reverse().map(tagOf).find(Boolean)
+  if (tag) {
+    await update($, currentTag, () => tag)
+    await $.store.set(`tag:${me}`, tag)
+  }
+}
+
+// 改派:还在等的交接换给同部门的另一个员工
+const reassign = async ($: EngineInterface, id: string, sessionId: string) => {
+  const item = (await loadHandoffs($)).find(one => one.id === id)
+  await update($, reassigning, () => '')
+  if (!item || item.status !== 'waiting' || item.toSession === sessionId) return
+  const target = (await loadAll($)).find(one => one.sessionId === sessionId)
+  if (!target) return
+  await saveHandoff($, { ...item, to: target.name, toSession: sessionId, assigned: true, updatedAt: Date.now() })
+  $.ui.toast(`已改派给 ${employeeLabel(target, await loadAll($))}:${clip(item.title, 24)}`)
+}
+const isSentByMe = (item: HubHandoff, me: Me) =>
   item.fromSession === me.sessionId || (me.name !== '' && item.from === me.name)
 
 const setStatus = async ($: EngineInterface, id: string, status: HubHandoff['status'], extra: Partial<HubHandoff> = {}) => {
@@ -617,6 +716,11 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'hub', description: '打开这个项目的指挥台(还没开就开启它)' })
     await $.command.register({
+      name: 'hub-merge',
+      description: '把一个部门并进另一个,那些窗口变成它的员工,例如 /hub-merge 代码部门2 | 代码部门',
+      argumentHint: '<要并掉的部门> | <并进哪个部门>',
+    })
+    await $.command.register({
       name: 'hub-name',
       description: '设定这个窗口的部门,例如 /hub-name 代码部门 | 页面、模板、JS',
       argumentHint: '<部门名称> | <一句话分工>',
@@ -624,6 +728,9 @@ export const register: Register = on => {
     // 新加载的这一份就是磁盘上的版本:先撤掉旧版留在 $.state 里的「过期」标记,再比一次
     await update($, stale, () => false)
     await checkVersion($)
+    const savedTag = await $.store.get(`tag:${await $.session.id()}`)
+    await update($, currentTag, () => (typeof savedTag === 'string' ? savedTag : ''))
+    await update($, reassigning, () => '')
     const savedTask = await $.store.get(`task:${await $.session.id()}`)
     if (typeof savedTask === 'string' && savedTask !== '') await update($, taskLabel, () => savedTask)
     const saved = await $.store.get(`name:${await $.session.id()}`)
@@ -794,7 +901,11 @@ export const register: Register = on => {
     const board = await loadBoard($)
     if (!board) return { result: '这个项目没开指挥台,交接没写进去。' }
     // 没选部门的窗口以任务窗口的身份交接
-    const made = buildHandoff(await loadAll($), await sender($), input, dutiesOf(board), knownTaskWindows(await loadHandoffs($), Date.now()))
+    const queue = await loadHandoffs($)
+    const made = buildHandoff(await loadAll($), await sender($), input, dutiesOf(board), knownTaskWindows(queue, Date.now()), {
+      handoffs: queue,
+      tag: (await read($, currentTag)) || undefined,
+    })
     if (made.item) await saveHandoff($, made.item)
     return { result: made.text }
   })
@@ -806,6 +917,11 @@ export const register: Register = on => {
     if (item === undefined) return { result: `没有编号 ${id} 的交接。` }
     if (!isMine(item, await myName($))) return { result: `${id} 不是交给这个窗口的(收件:${item.to}),没改。` }
     await setStatus($, id, 'done', input.note ? { note: String(input.note) } : {})
+    // 手上没有接手中的了:任务标签收起来
+    if ((await acceptedFor($, await myName($))).length === 0) {
+      await update($, currentTag, () => '')
+      await $.store.set(`tag:${await $.session.id()}`, '')
+    }
     return { result: `已把 ${id} 标为做完。${item.from} 那个窗口会弹提醒。` }
   })
 
@@ -849,6 +965,12 @@ export const register: Register = on => {
   on('command.run', { command: 'hub' }, async $ => {
     await openPane($)
     return { text: (await loadBoard($)) ? '已打开指挥台。' : '这个项目还没开指挥台,面板里按「开启」就好。' }
+  })
+
+  on('command.run', { command: 'hub-merge' }, async ($, e) => {
+    const [from, into] = e.args.split(/[|｜]/).map(one => one.trim())
+    if (!from || !into) return { text: '用法:/hub-merge 要并掉的部门 | 并进哪个部门' }
+    return { text: await mergeDepartment($, from, into) }
   })
 
   on('command.run', { command: 'hub-name' }, async ($, e) => {
@@ -978,8 +1100,9 @@ export const register: Register = on => {
     const pendingRemove = await read($, removing)
 
     const accept = async (item: HubHandoff) => {
-      const next = await setStatus($, item.id, 'accepted')
-      if (next === undefined || next.status !== 'accepted') return
+      const saved = (await loadHandoffs($)).find(one => one.id === item.id)
+      if (!saved || saved.status !== 'waiting') return
+      await takeOver($, [saved])
       $.ui.toast(`已接手 ${item.title}`)
       await $.prompt.submit({ text: acceptPrompt(item) })
     }
@@ -992,8 +1115,7 @@ export const register: Register = on => {
       const me = await myName($)
       const still = (await loadHandoffs($)).filter(one => one.status === 'waiting' && isMine(one, me))
       if (still.length === 0) return
-      const now = Date.now()
-      for (const one of still) await saveHandoff($, { ...one, status: 'accepted', updatedAt: now })
+      await takeOver($, still)
       await update($, batchOpen, () => false)
       $.ui.toast(`已接手 ${still.length} 条交接`)
       await $.prompt.submit({ text: still.length === 1 ? acceptPrompt(still[0]) : acceptAllPrompt(still) })
@@ -1006,16 +1128,28 @@ export const register: Register = on => {
     // × 只给已经结束的(完成 / 退回):点了马上清掉
     const canClear = (item: HubHandoff) => ENDED.includes(item.status)
     const pendingClose = await read($, closing)
-    // 进行中的任务:任务窗口交出去、还有没做完的,一个任务一行;全做完就不列
-    const taskRows = [...new Set(handoffs.filter(one => one.fromTask).map(one => one.fromSession))]
-      .map(session => {
-        const items = handoffs.filter(one => one.fromTask && one.fromSession === session && !one.clearedAt)
+    // 交接写给谁:部门有几个员工时写到「员工 N」
+    const toLabel = (item: HubHandoff) => {
+      const who = all.find(one => one.sessionId === item.toSession && one.name === item.to)
+      return who ? employeeLabel(who, all) : item.to
+    }
+    // 进行中的任务:按任务标签,一个任务一行(交接一路传下去都算这个任务);全做完就不列
+    const shownItems = handoffs.filter(one => !one.clearedAt)
+    const myTag = self.name ? await read($, currentTag) : (await sender($)).name
+    const taskRows = [...new Set(shownItems.map(tagOf).filter((tag): tag is string => Boolean(tag)))]
+      .map(tag => {
+        const items = shownItems.filter(one => tagOf(one) === tag)
         const running = items.filter(one => !ENDED.includes(one.status))
-        return { session, label: items[0]?.from ?? '', done: items.filter(one => one.status === 'done').length, total: items.length, running }
+        return { session: tag, label: tag, done: items.filter(one => one.status === 'done').length, total: items.length, running }
       })
       .filter(row => row.running.length > 0)
     const taskLine = (row: (typeof taskRows)[number]) =>
-      `${row.done}/${row.total} 做完 · ${row.running.map(one => `${one.to}${one.status === 'waiting' ? '等接手' : '在做'}`).join('、')}`
+      `${row.done}/${row.total} 做完 · ${row.running.map(one => `${toLabel(one)}${one.status === 'waiting' ? '等接手' : '在做'}`).join('、')}`
+    // 还在等的交接能改派给同部门其他在线员工
+    const others = (item: HubHandoff) =>
+      item.status !== 'waiting' || item.toTask
+        ? []
+        : all.filter(one => one.name === item.to && one.state !== 'offline' && one.sessionId !== item.toSession)
 
     if (e.surface === 'desktop') {
       const { Box, Svg, Text, Button, Select, Input } = $.ui.resolve(e)
@@ -1155,7 +1289,7 @@ export const register: Register = on => {
             <Box key={`t-${row.session}`} flexDirection="column" paddingX={1} marginBottom={1}>
               <Text bold>
                 {row.label}
-                {row.session === me ? <Text dimColor>(本窗口)</Text> : ''}
+                {row.label === myTag ? <Text dimColor>(本窗口)</Text> : ''}
               </Text>
               <Text dimColor>{taskLine(row)}</Text>
             </Box>
@@ -1168,8 +1302,8 @@ export const register: Register = on => {
                 {/* 卡片放进可收缩的盒子:面板窄时卡片缩小,× 留在面板里看得到 */}
                 <Box flexGrow={1} flexShrink={1} minWidth={0}>
                   <Svg
-                    source={handoffRowSvg(item, isMine(item, self), ago(item.updatedAt), W - 36)}
-                    alt={`${item.from} 交接给 ${item.to}:${item.title}`}
+                    source={handoffRowSvg(item, isMine(item, self), ago(item.updatedAt), W - 36, toLabel(item))}
+                    alt={`${item.from} 交接给 ${toLabel(item)}:${item.title}`}
                   />
                 </Box>
                 <Button
@@ -1179,6 +1313,16 @@ export const register: Register = on => {
                   onPress={() => (canClear(item) ? clearHandoff($, item) : update($, closing, () => item.id))}
                 />
               </Box>
+              {others(item).length > 0 && Select !== undefined && (
+                <Box flexDirection="row" paddingX={1}>
+                  <Select
+                    key={`re-${item.id}`}
+                    label="改派给"
+                    options={others(item).map(one => ({ value: one.sessionId, label: employeeLabel(one, all) }))}
+                    onSelect={value => void reassign($, item.id, value)}
+                  />
+                </Box>
+              )}
               {pendingClose === item.id && (
                 <Box flexDirection="row" gap={1} alignItems="center" paddingX={1}>
                   <Button key={`close-ok-${item.id}`} label="关掉，不做了" variant="primary" onPress={() => closeHandoff($, item.id)}>
@@ -1248,8 +1392,9 @@ export const register: Register = on => {
                 {one.state === 'busy' ? '● 工作中' : one.state === 'idle' ? '○ 空闲' : '— 离线'}
               </Text>
               {'  '}
-              <Text bold>{one.name}</Text>
+              <Text bold>{employeeLabel(one, all.filter(other => other.state !== 'offline'))}</Text>
               {one.sessionId === me ? <Text dimColor>（本窗口）</Text> : ''}
+              {one.taskTag && one.state !== 'offline' ? <Text color="success"> 在做「{one.taskTag}」</Text> : ''}
             </Text>
             <Text dimColor>
               {'   '}
@@ -1270,7 +1415,7 @@ export const register: Register = on => {
         {shown.map(item => (
           <Box key={`q-${item.id}`} flexDirection="row" gap={1}>
             <Text>
-              {item.from} → {item.to}:{item.title}
+              {item.from} → {toLabel(item)}:{item.title}
             </Text>
             <Button
               key={`x-${item.id}`}

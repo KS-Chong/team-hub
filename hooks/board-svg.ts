@@ -1,6 +1,7 @@
 // 指挥台面板在桌面版画成 SVG:深蓝墨 + 中性灰 + 语义色(绿 = 在做、琥珀 = 要你处理、红 = 快用完)
 import type { HubHandoff, HubStatus } from '../types'
 import { estimate, remainingText } from './estimate'
+import { employeeLabel, tagOf } from './handoff'
 
 export const W = 440
 const C = {
@@ -102,10 +103,14 @@ const cornerText = (one: HubStatus, ago: string) => {
 
 const cardHeight = (duty?: string) => (duty ? 86 : 72)
 
-const card = (one: HubStatus, y: number, index: number, isMe: boolean, ago: string, elapsed: string, duty?: string, w = W) => {
+// 卡片第二行:手上有任务就写在做哪个任务(比分工要紧),没有就写分工
+const secondLine = (one: HubStatus, duty?: string) =>
+  one.state !== 'offline' && one.taskTag ? `在做「${one.taskTag}」` : duty
+
+const card = (one: HubStatus, y: number, index: number, isMe: boolean, ago: string, elapsed: string, duty?: string, w = W, label = one.name) => {
   const off = one.state === 'offline'
   const height = cardHeight(duty)
-  const name = fit(one.name, 15, w - 68 - 96 - (isMe ? 54 : 0))
+  const name = fit(label, 15, w - 68 - 96 - (isMe ? 54 : 0))
   const nameEnd = 68 + measure(name, 15)
   const right = cornerText(one, ago)
   const busyLine = one.state === 'busy' && one.since ? `${elapsed} · ` : ''
@@ -119,11 +124,14 @@ const card = (one: HubStatus, y: number, index: number, isMe: boolean, ago: stri
     ? `<rect x="${nameEnd + 8}" y="${y + 17}" width="46" height="18" rx="9" fill="${C.soft}"/>
 <text x="${nameEnd + 31}" y="${y + 30}" font-size="11" font-weight="600" fill="${C.ink}" text-anchor="middle">本窗口</text>`
     : ''
-  const dutyLine = duty ? `<text x="68" y="${y + 49}" font-size="11.5" fill="${C.subtle}">${esc(fit(duty, 11.5, w - 68 - 16))}</text>` : ''
+  const onTask = one.state !== 'offline' && Boolean(one.taskTag)
+  const dutyLine = duty
+    ? `<text x="68" y="${y + 49}" font-size="11.5" font-weight="${onTask ? 600 : 400}" fill="${onTask ? C.ink : C.subtle}">${esc(fit(duty, 11.5, w - 68 - 16))}</text>`
+    : ''
   return `<g opacity="${off ? 0.6 : 1}">
 <rect x="0.5" y="${y + 0.5}" width="${w - 1}" height="${height - 1}" rx="12" fill="${C.surface}" stroke="${isMe ? C.soft : C.line}"/>
 <circle cx="36" cy="${y + 36}" r="19" fill="${off ? C.border : hue(one.name)}"/>
-<text x="36" y="${y + 41.5}" font-size="15" font-weight="700" fill="#FFFFFF" text-anchor="middle">${esc([...one.name][0] ?? '?')}</text>
+<text x="36" y="${y + 41.5}" font-size="15" font-weight="700" fill="#FFFFFF" text-anchor="middle">${esc(label !== one.name && one.seat ? String(one.seat) : ([...one.name][0] ?? '?'))}</text>
 <text x="68" y="${y + 31}" font-size="15" font-weight="600" fill="${C.text}">${esc(name)}</text>
 ${me}
 ${pill(w - 16, y + 15, one.state)}
@@ -245,15 +253,16 @@ export const boardSvg = (
   ]
   let y = usage.length > 0 ? 102 : 82
   const live = all.filter(one => one.state !== 'offline')
-  parts.push(section(y, '部门', live.length))
+  const teams = new Set(live.map(one => one.name)).size
+  parts.push(section(y, live.length > teams ? `部门 ${teams} · 员工` : '部门', live.length))
   y += 14
   if (live.length === 0) {
     parts.push(dashed(y, 72, ['还没有部门加入', '在输入框上方的「加入指挥台」选一个部门']))
     y += 82
   }
   for (const [index, one] of live.entries()) {
-    const duty = options.duties?.[one.name]
-    parts.push(card(one, y, index, one.sessionId === me, ago(one.at), one.since ? elapsed(one.since) : '', duty))
+    const duty = secondLine(one, options.duties?.[one.name])
+    parts.push(card(one, y, index, one.sessionId === me, ago(one.at), one.since ? elapsed(one.since) : '', duty, W, employeeLabel(one, live)))
     y += cardHeight(duty) + 10
   }
   return { source: svg(W, y, parts.join('\n')), height: y }
@@ -274,10 +283,11 @@ const HANDOFF_LOOK: Record<HubHandoff['status'], { label: string; fg: string; bg
 }
 
 // 交接队列的一行(× 按钮画在它右边,所以宽度比面板窄一截)
-export const handoffRowSvg = (item: HubHandoff, mine: boolean, ago: string, width: number) => {
+export const handoffRowSvg = (item: HubHandoff, mine: boolean, ago: string, width: number, toLabel = item.to) => {
   const look = HANDOFF_LOOK[item.status]
   const chipWidth = 20 + measure(look.label, 11)
-  const route = fit(`${item.from}  →  ${item.to}`, 11, width - 32 - chipWidth - 12)
+  const tag = tagOf(item)
+  const route = fit(`${tag && tag !== item.from ? `「${tag}」 ` : ''}${item.from}  →  ${toLabel}`, 11, width - 32 - chipWidth - 12)
   const title = fit(item.title, 14, width - 32 - measure(ago, 11) - 12)
   const faded = item.status !== 'waiting' && item.status !== 'accepted'
   return svg(
