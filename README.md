@@ -89,6 +89,7 @@ claude plugin install team-hub@team-hub --scope user
 - 右边能直接操作:回答等你决定(所有楼层的都在老板室)、接手 / 退回 / 改派交接、换班。按了以后写进看板,对应的 Claude 窗口 5 秒内照做(接手只由收件的那个窗口做,它没开着就等它开)
 - 画面由一个只给本机用的小服务提供(系统自带的 PowerShell,只听 localhost,链接带随机钥匙);第一个开着指挥台的窗口会自动开好它,那个窗口关了别的窗口会接着开。数据不出电脑
 - 目前只支持 Windows
+- 像素素材(人物、家具、地砖、墙)来自 [pixel-agents](https://github.com/pixel-agents-hq/pixel-agents)(MIT),人物原画是 JIK-A-4 的 Metro City(CC0),出处见 `office/assets/CREDITS.md`
 
 ## 数据放在哪
 

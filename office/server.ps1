@@ -27,6 +27,23 @@ function Send($ctx, [int]$code, [string]$type, [string]$text) {
   $ctx.Response.Close()
 }
 
+# 像素素材:只给 assets 目录里的 png,路径只认字母数字下划线
+$assets = [IO.Path]::GetFullPath((Join-Path (Split-Path $Html) 'assets'))
+function SendPng($ctx, [string]$rel) {
+  $full = [IO.Path]::GetFullPath((Join-Path $assets $rel))
+  if (-not $full.StartsWith($assets + [IO.Path]::DirectorySeparatorChar) -or -not (Test-Path -LiteralPath $full -PathType Leaf)) {
+    Send $ctx 404 'text/plain; charset=utf-8' 'not found'; return
+  }
+  $bytes = [IO.File]::ReadAllBytes($full)
+  $ctx.Response.StatusCode = 200
+  $ctx.Response.ContentType = 'image/png'
+  $ctx.Response.Headers.Add('Cache-Control', 'max-age=3600')
+  $ctx.Response.Headers.Add('X-Content-Type-Options', 'nosniff')
+  $ctx.Response.ContentLength64 = $bytes.Length
+  $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+  $ctx.Response.Close()
+}
+
 Beat
 while ($listener.IsListening) {
   $task = $listener.GetContextAsync()
@@ -40,6 +57,8 @@ while ($listener.IsListening) {
     $path = $req.Url.AbsolutePath
     if ($req.HttpMethod -eq 'GET' -and ($path -eq '/' -or $path -eq '/index.html')) {
       Send $ctx 200 'text/html; charset=utf-8' ([IO.File]::ReadAllText($Html, $utf8))
+    } elseif ($req.HttpMethod -eq 'GET' -and $path -match '^/assets/((?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.png)$') {
+      SendPng $ctx $Matches[1]
     } elseif ($req.HttpMethod -eq 'GET' -and $path -eq '/state') {
       $parts = @()
       foreach ($f in Get-ChildItem -Path $Dir -Filter 'floor-*.json' -File) {

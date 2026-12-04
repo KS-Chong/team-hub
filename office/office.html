@@ -49,13 +49,64 @@
 'use strict'
 const KEY = new URLSearchParams(location.search).get('k') || ''
 const C = { ink:'#1E2D3B', red:'#B52026', text:'#3B3A3A', muted:'#6B6B6B', subtle:'#757575', border:'#C6C6C6', line:'#E6E6E6',
-  floor:'#EFEBE4', floor2:'#E7E2D9', wall:'#D9D3C8', wood:'#B08A5E', woodDark:'#8A6A45', screen:'#2F5D8A', screenOn:'#7FB3E0',
-  skin:'#F1C9A5', skin2:'#D9A57E', pos:'#1F7A34', warn:'#C98A1B', paper:'#FFFFFF', boss:'#F4E9E2' }
+  pos:'#1F7A34', warn:'#C98A1B', paper:'#FFFFFF' }
 const DEPT = ['#1E2D3B', '#B52026', '#2F5D8A', '#1F7A34', '#8A5A10', '#5B4B8A']
-const HAIR = ['#2B2118', '#5A3A22', '#1A1A1A', '#8C5A2B', '#3D3D3D', '#A0522D']
+const hash = s => [...String(s)].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) >>> 0, 7)
 const hue = name => DEPT[[...name].reduce((s, ch) => s + ch.charCodeAt(0), 0) % DEPT.length]
-const P = 3                     // 一个像素画的点 = 3 个屏幕像素
-const DESK_W = 120, DESK_H = 124, ROOM_PAD = 14, ROOM_HEAD = 34, GAP = 34, TOP_H = 150
+
+// 像素素材:人物与家具来自 pixel-agents(MIT),人物原画 JIK-A-4 Metro City(CC0),见 assets/CREDITS.md
+let S = 2, TS = 32              // 一个素材像素 = S 个屏幕像素;一格地砖 16 素材像素
+const LOBBY = 8, ROOM_H = 7, CORR = 2, UNIT = 4
+const FILES = {
+  desk: 'furniture/DESK/DESK_FRONT.png', pcOff: 'furniture/PC/PC_FRONT_OFF.png', pc1: 'furniture/PC/PC_FRONT_ON_1.png',
+  pc2: 'furniture/PC/PC_FRONT_ON_2.png', pc3: 'furniture/PC/PC_FRONT_ON_3.png', pcBack: 'furniture/PC/PC_BACK.png',
+  chairBack: 'furniture/WOODEN_CHAIR/WOODEN_CHAIR_BACK.png', bossChair: 'furniture/CUSHIONED_CHAIR/CUSHIONED_CHAIR_FRONT.png',
+  coffee: 'furniture/COFFEE/COFFEE.png', smallTable: 'furniture/SMALL_TABLE/SMALL_TABLE_FRONT.png', plant: 'furniture/PLANT/PLANT.png',
+  plant2: 'furniture/PLANT_2/PLANT_2.png', bigPlant: 'furniture/LARGE_PLANT/LARGE_PLANT.png', cactus: 'furniture/CACTUS/CACTUS.png',
+  books: 'furniture/DOUBLE_BOOKSHELF/DOUBLE_BOOKSHELF.png', clock: 'furniture/CLOCK/CLOCK.png', painting: 'furniture/LARGE_PAINTING/LARGE_PAINTING.png',
+  smallPainting: 'furniture/SMALL_PAINTING/SMALL_PAINTING.png', smallPainting2: 'furniture/SMALL_PAINTING_2/SMALL_PAINTING_2.png',
+  sofa: 'furniture/SOFA/SOFA_FRONT.png', bin: 'furniture/BIN/BIN.png', hanging: 'furniture/HANGING_PLANT/HANGING_PLANT.png',
+  wall: 'walls/wall_0.png', floorLobby: 'floors/floor_1.png', floorRoom: 'floors/floor_6.png', floorBoss: 'floors/floor_7.png',
+  char0: 'characters/char_0.png', char1: 'characters/char_1.png', char2: 'characters/char_2.png',
+  char3: 'characters/char_3.png', char4: 'characters/char_4.png', char5: 'characters/char_5.png',
+}
+const IMG = {}
+let ready = false
+Promise.all(Object.entries(FILES).map(([name, file]) => new Promise(done => {
+  const img = new Image()
+  img.onload = () => { IMG[name] = img; done() }
+  img.onerror = () => done()
+  img.src = `/assets/${file}?k=${encodeURIComponent(KEY)}`
+}))).then(() => { prepareTiles(); ready = true })
+
+// 灰的地砖、墙按色相上色(和 pixel-agents 的 colorize 同一个算法)
+function hslRgb(h, s, l) {
+  const k = n => (n + h / 30) % 12, a = s * Math.min(l, 1 - l)
+  const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)))
+  return [Math.round(f(0) * 255), Math.round(f(8) * 255), Math.round(f(4) * 255)]
+}
+function colorize(img, h, s, b, c) {
+  const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height
+  const g = cv.getContext('2d'); g.drawImage(img, 0, 0)
+  const d = g.getImageData(0, 0, cv.width, cv.height), a = d.data
+  for (let i = 0; i < a.length; i += 4) {
+    if (!a[i + 3]) continue
+    let l = (0.299 * a[i] + 0.587 * a[i + 1] + 0.114 * a[i + 2]) / 255
+    if (c) l = 0.5 + (l - 0.5) * (100 + c) / 100
+    if (b) l += b / 200
+    const [r, gg, bb] = hslRgb(h, s / 100, Math.max(0, Math.min(1, l)))
+    a[i] = r; a[i + 1] = gg; a[i + 2] = bb
+  }
+  g.putImageData(d, 0, 0)
+  return cv
+}
+const TILE = {}
+function prepareTiles() {
+  if (IMG.floorLobby) TILE.lobby = colorize(IMG.floorLobby, 35, 14, 30, -70)
+  if (IMG.floorRoom) TILE.room = colorize(IMG.floorRoom, 30, 38, 8, -20)
+  if (IMG.floorBoss) TILE.boss = colorize(IMG.floorBoss, 4, 30, 30, -45)
+  if (IMG.wall) TILE.wall = colorize(IMG.wall, 28, 16, -34, -10)
+}
 
 let data = { floors: [] }
 let current = localStorage.getItem('hub-floor') || ''
@@ -91,35 +142,62 @@ function post(body) {
     .catch(() => { pending.delete(id); renderSide() })
 }
 
-// ---------- 楼层布局 ----------
+// ---------- 楼层布局(按地砖格子排) ----------
+// 最上面一排是大厅(任务看板、咖啡角、老板室),下面一排排部门房间,房间朝下开口,房间之间是走廊,最左一列是过道
 function buildLayout(floor, width) {
+  S = width >= 1500 ? 3 : 2
+  TS = 16 * S
+  const cols = Math.max(26, Math.floor(width / TS))
   const live = floor.employees
   const names = [...new Set([...floor.departments.map(d => d.name), ...live.map(e => e.department)])]
     .filter(n => live.some(e => e.department === n))
   const rooms = []
-  let x = 20, y = TOP_H + GAP, rowH = 0
+  let cx = 2, ry = LOBBY
   for (const name of names) {
     const team = live.filter(e => e.department === name).sort((a, b) => a.seat - b.seat)
-    const w = ROOM_PAD * 2 + Math.max(2, team.length) * DESK_W
-    const h = ROOM_HEAD + DESK_H + ROOM_PAD
-    if (x + w > width - 20 && x > 20) { x = 20; y += rowH + GAP; rowH = 0 }
-    const desks = team.map((e, i) => ({ id: e.sessionId, x: x + ROOM_PAD + i * DESK_W, y: y + ROOM_HEAD }))
-    rooms.push({ name, x, y, w, h, desks, duty: (floor.departments.find(d => d.name === name) || {}).duty || '' })
-    x += w + GAP
-    rowH = Math.max(rowH, h)
+    const w = Math.max(2, team.length) * UNIT + 2
+    if (cx + w > cols - 1 && cx > 2) { cx = 2; ry += ROOM_H + CORR }
+    const desks = team.map((e, i) => ({ id: e.sessionId, x: (cx + 1 + i * UNIT) * TS + TS / 2, y: (ry + 2) * TS, row: ry }))
+    rooms.push({ name, col: cx, row: ry, w, x: cx * TS, y: ry * TS, pw: w * TS, ph: ROOM_H * TS, desks })
+    cx += w + 1
   }
-  const height = y + rowH + 40
-  const boss = { x: Math.max(470, width - 260), y: 16, w: Math.min(240, width - 490), h: TOP_H - 30 }
-  return { rooms, width: Math.max(width, boss.x + boss.w + 20), height, boss, door: { x: 4, y: TOP_H + 6 }, coffee: { x: 320, y: TOP_H - 30 }, board: { x: 20, y: 16, w: 250, h: TOP_H - 30 } }
+  const width2 = Math.max(cols, ...rooms.map(r => r.col + r.w + 1))
+  const rows = (rooms.length ? Math.max(...rooms.map(r => r.row)) + ROOM_H + CORR : LOBBY + 2) + 1
+  // 格子:W 墙、L 大厅和走廊、R 房间、B 老板室
+  const grid = Array.from({ length: rows }, () => Array(width2).fill('L'))
+  const wall = (c, r) => { if (grid[r] && c >= 0 && c < width2) grid[r][c] = 'W' }
+  for (let c = 0; c < width2; c++) { wall(c, 0); wall(c, rows - 1) }
+  for (let r = 0; r < rows; r++) { if (r !== LOBBY - 2 && r !== LOBBY - 1) wall(0, r); wall(width2 - 1, r) }
+  const bw = 9, bc = width2 - 1 - bw
+  for (let r = 1; r < LOBBY - 3; r++) for (let c = bc + 1; c < width2 - 1; c++) grid[r][c] = 'B'
+  for (let r = 0; r <= LOBBY - 3; r++) wall(bc, r)
+  for (let c = bc; c < width2; c++) if (c !== bc + 2 && c !== bc + 3) wall(c, LOBBY - 3)
+  for (const room of rooms) {
+    for (let r = room.row + 1; r < room.row + ROOM_H; r++) for (let c = room.col + 1; c < room.col + room.w - 1; c++) grid[r][c] = 'R'
+    for (let c = room.col; c < room.col + room.w; c++) wall(c, room.row)
+    for (let r = room.row; r < room.row + ROOM_H; r++) { wall(room.col, r); wall(room.col + room.w - 1, r) }
+  }
+  const boss = { x: (bc + 1) * TS, y: TS, w: (bw - 1) * TS, h: (LOBBY - 4) * TS, door: { x: (bc + 3) * TS, y: (LOBBY - 1) * TS } }
+  const lobbyLane = (LOBBY - 1) * TS
+  return {
+    grid, cols: width2, rows, rooms, boss, lobbyLane,
+    width: width2 * TS, height: rows * TS,
+    aisle: TS * 1.5,
+    door: { x: TS * 0.5, y: lobbyLane },
+    coffee: { x: 13 * TS, y: 4 * TS },
+    board: { x: 2 * TS, y: TS * 0.35, w: 9 * TS, h: TS * 3.3 },
+  }
 }
 const deskOf = id => layout && layout.rooms.flatMap(r => r.desks).find(d => d.id === id)
-const seatPoint = d => ({ x: d.x + 22, y: d.y + 22 })
-const corridorY = y => {
-  // 每一排房间上面那条走廊
-  const tops = [...new Set(layout.rooms.map(r => r.y))].sort((a, b) => a - b)
-  let best = TOP_H + 4
-  for (const t of tops) if (t <= y + 1) best = t - GAP / 2 - 24
-  return best
+const seatPoint = d => ({ x: d.x + 24 * S, y: d.y + 44 * S })
+const besideDesk = d => ({ x: d.x + 46 * S, y: d.y + 44 * S })
+// 一个点属于哪条走廊:房间里的走房间下面那条,大厅的走大厅那条
+function laneOf(pt) {
+  const room = layout.rooms.find(r => pt.x >= r.x && pt.x <= r.x + r.pw && pt.y >= r.y && pt.y <= r.y + r.ph + TS)
+  if (room) return (room.row + ROOM_H + 1) * TS
+  if (pt.y <= LOBBY * TS) return layout.lobbyLane
+  const lanes = [...new Set(layout.rooms.map(r => (r.row + ROOM_H + 1) * TS))]
+  return lanes.reduce((best, y) => Math.abs(y - pt.y) < Math.abs(best - pt.y) ? y : best, layout.lobbyLane)
 }
 
 // ---------- 人物 ----------
@@ -128,20 +206,22 @@ function person(id, emp) {
   if (!p) {
     const d = deskOf(id)
     const start = firstLoad && d ? seatPoint(d) : { x: layout.door.x, y: layout.door.y }
-    p = { id, x: start.x, y: start.y, path: [], wait: 0, step: 0, bubble: '', bubbleUntil: 0, carry: false,
-      hair: HAIR[(emp?.seat ?? 1) % HAIR.length], color: hue(emp?.department || '?'), visitor: !emp, plans: [], gone: false, nextCoffee: Date.now() + 8000 + Math.random() * 20000 }
+    p = { id, x: start.x, y: start.y, path: [], wait: 0, bubble: '', bubbleUntil: 0, carry: false, face: 'up', moving: false,
+      look: hash(emp ? `${emp.department}#${emp.seat}` : id) % 6, visitor: !emp, gone: false, nextCoffee: Date.now() + 8000 + Math.random() * 20000 }
     people.set(id, p)
     if (!firstLoad && d) walkTo(p, seatPoint(d))
   }
-  if (emp) p.color = hue(emp.department)
   return p
 }
 function walkTo(p, to, then) {
-  const cy = corridorY(Math.min(p.y, to.y))
-  const via = Math.abs(p.y - to.y) < 4 && Math.abs(p.x - to.x) < 140 ? [] : [{ x: p.x, y: cy }, { x: to.x, y: cy }]
-  p.path.push(...via, { x: to.x, y: to.y, then })
+  const a = laneOf(p), b = laneOf(to)
+  const steps = Math.abs(a - b) < 2
+    ? [{ x: p.x, y: a }, { x: to.x, y: a }]
+    : [{ x: p.x, y: a }, { x: layout.aisle, y: a }, { x: layout.aisle, y: b }, { x: to.x, y: b }]
+  p.path.push(...steps, { x: to.x, y: to.y, then })
 }
 const homeOf = p => { const d = deskOf(p.id); return d ? seatPoint(d) : null }
+const atHome = p => { const h = homeOf(p); return !p.path.length && h && Math.abs(p.x - h.x) < 2 && Math.abs(p.y - h.y) < 2 }
 
 // 看板上发生的事 → 人物动作
 function react(floor) {
@@ -153,12 +233,12 @@ function react(floor) {
     if (before === undefined && Date.now() - h.createdAt < 120000) {
       // 新交接:交出去的人拿着单子走到收件人的工位;任务窗口交来的由访客送进来
       const target = deskOf(h.toSession)
-      const to = target ? { x: target.x + DESK_W / 2 + 12, y: target.y + 40 } : { x: layout.board.x + 120, y: layout.board.y + layout.board.h + 4 }
+      const to = target ? besideDesk(target) : { x: layout.board.x + layout.board.w / 2, y: layout.board.y + layout.board.h + TS * 1.2 }
       const sender = byId.get(h.fromSession) && byId.get(h.fromSession).state !== 'offline' ? person(h.fromSession, byId.get(h.fromSession)) : null
       const walker = sender || person(`visitor-${h.id}`, null)
       walker.carry = true
       walkTo(walker, to, p => {
-        p.carry = false; p.wait = 1500
+        p.carry = false; p.wait = 1500; p.face = 'up'
         const r = people.get(h.toSession); if (r) { r.bubble = '!'; r.bubbleUntil = Date.now() + 8000 }
         if (p.visitor) walkTo(p, layout.door, q => { q.gone = true })
         else { const home = homeOf(p); if (home) walkTo(p, home) }
@@ -168,8 +248,8 @@ function react(floor) {
       const doer = people.get(h.toSession), back = deskOf(h.fromSession)
       if (doer && back) {
         doer.carry = true
-        walkTo(doer, { x: back.x + DESK_W / 2 + 12, y: back.y + 40 }, p => {
-          p.carry = false; p.wait = 1200
+        walkTo(doer, besideDesk(back), p => {
+          p.carry = false; p.wait = 1200; p.face = 'up'
           const s = people.get(h.fromSession); if (s) { s.bubble = '✓'; s.bubbleUntil = Date.now() + 8000 }
           const home = homeOf(p); if (home) walkTo(p, home)
         })
@@ -179,34 +259,40 @@ function react(floor) {
 }
 
 // ---------- 画 ----------
-function px(x, y, w, h, color) { ctx.fillStyle = color; ctx.fillRect(Math.round(x), Math.round(y), w * P, h * P) }
+function spr(img, x, y, flip) {
+  if (!img) return
+  if (!flip) { ctx.drawImage(img, Math.round(x), Math.round(y), img.width * S, img.height * S); return }
+  ctx.save(); ctx.translate(Math.round(x) + img.width * S, Math.round(y)); ctx.scale(-1, 1)
+  ctx.drawImage(img, 0, 0, img.width * S, img.height * S); ctx.restore()
+}
+// 人物图:3 行(朝下、朝上、朝右,朝左 = 朝右翻过来)× 7 格(走 1-3、打字 1-2、看纸 1-2),每格 16×32
+const ROW = { down: 0, up: 1, right: 2, left: 2 }
+function frameOf(p, emp, t) {
+  if (p.moving) return [0, 1, 2, 1][Math.floor(t / 130) % 4]
+  if (atHome(p) && emp && emp.state === 'busy') return 3 + Math.floor(t / 220) % 2
+  return 1
+}
 function drawPerson(p, emp, t) {
-  const walking = p.path.length > 0
-  const sitting = !walking && emp && homeOf(p) && Math.abs(p.x - homeOf(p).x) < 2 && Math.abs(p.y - homeOf(p).y) < 2
-  const x = p.x, y = p.y + (walking ? (Math.floor(t / 120) % 2) : 0)
-  ctx.globalAlpha = emp && emp.state === 'offline' ? 0.35 : 1
-  px(x + 2 * P, y, 6, 2, p.hair)                         // 头发
-  px(x + 2 * P, y + 2 * P, 6, 4, C.skin)                 // 脸
-  px(x + 3 * P, y + 3 * P, 1, 1, C.text); px(x + 6 * P, y + 3 * P, 1, 1, C.text)
-  px(x + 1 * P, y + 6 * P, 8, 6, p.visitor ? '#9A9A9A' : p.color) // 身体
-  const typing = sitting && emp && emp.state === 'busy'
-  const arm = typing ? (Math.floor(t / 150) % 2) : 0
-  px(x, y + (7 + arm) * P, 1, 4, C.skin2); px(x + 9 * P, y + (7 + (1 - arm)) * P, 1, 4, C.skin2)
-  if (!sitting) {
-    const step = walking ? Math.floor(t / 120) % 2 : 0
-    px(x + 2 * P, y + 12 * P, 2, 3 + step, C.ink); px(x + 6 * P, y + 12 * P, 2, 4 - step, C.ink)
-  }
-  if (p.carry) { px(x + 8 * P, y + 7 * P, 4, 5, C.paper); ctx.strokeStyle = C.border; ctx.strokeRect(x + 8 * P, y + 7 * P, 4 * P, 5 * P) }
+  const sheet = IMG[`char${p.look}`]
+  if (!sheet) return
+  const frame = frameOf(p, emp, t), face = p.moving ? p.dir : p.face
+  const x = Math.round(p.x - 8 * S), y = Math.round(p.y - 32 * S)
+  ctx.globalAlpha = p.visitor ? 0.85 : 1
+  if (face === 'left') {
+    ctx.save(); ctx.translate(x + 16 * S, y); ctx.scale(-1, 1)
+    ctx.drawImage(sheet, frame * 16, ROW[face] * 32, 16, 32, 0, 0, 16 * S, 32 * S); ctx.restore()
+  } else ctx.drawImage(sheet, frame * 16, ROW[face] * 32, 16, 32, x, y, 16 * S, 32 * S)
   ctx.globalAlpha = 1
+  if (p.carry) { ctx.fillStyle = C.paper; ctx.fillRect(x + 11 * S, y + 15 * S, 5 * S, 6 * S); ctx.strokeStyle = C.subtle; ctx.lineWidth = 1; ctx.strokeRect(x + 11 * S + 0.5, y + 15 * S + 0.5, 5 * S, 6 * S) }
   // 上下文快满:冒汗
   if (emp && emp.contextPct >= 70 && emp.state !== 'offline') {
-    const c = emp.contextPct >= 85 ? '#4A90D9' : '#8DB8E6'
-    px(x + 10 * P, y + (Math.floor(t / 300) % 3) * P, 1, 2, c)
+    ctx.fillStyle = emp.contextPct >= 85 ? '#4A90D9' : '#8DB8E6'
+    ctx.fillRect(x + 15 * S, y + (3 + Math.floor(t / 300) % 3) * S, S, 2 * S)
   }
   // 头上的泡泡
   const bubble = p.bubbleUntil > Date.now() ? p.bubble : p.standing || ''
   if (bubble) {
-    const bx = x + 10, by = y - 26
+    const bx = x + 8 * S - 11, by = y - 22
     ctx.fillStyle = '#fff'; ctx.strokeStyle = C.ink; ctx.lineWidth = 1.5
     ctx.beginPath(); ctx.roundRect(bx, by, 22, 20, 5); ctx.fill(); ctx.stroke()
     ctx.fillStyle = bubble === '!' ? C.warn : bubble === '?' ? C.red : bubble === '✓' ? C.pos : C.ink
@@ -220,75 +306,119 @@ function label(text, x, y, size, color, weight, max) {
   if (max && ctx.measureText(s).width > max) { while (s.length > 1 && ctx.measureText(`${s}…`).width > max) s = s.slice(0, -1); s += '…' }
   ctx.fillText(s, x, y)
 }
+function plate(text, x, y, color) {
+  ctx.font = `700 12px 'Segoe UI','Microsoft YaHei',sans-serif`
+  const w = ctx.measureText(text).width + 18
+  ctx.fillStyle = '#FFFFFF'; ctx.fillRect(x, y, w, 20)
+  ctx.strokeStyle = 'rgba(30,45,59,.35)'; ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, y + 0.5, w - 1, 19)
+  ctx.fillStyle = color; ctx.fillRect(x, y, 4, 20)
+  label(text, x + 10, y + 14, 12, C.ink, 700)
+}
+
+// 墙:4 位邻居掩码(北 1、东 2、南 4、西 8)选 4×4 张里的一张,每张 16×32,往上多出一格
+function wallMask(c, r) {
+  const g = layout.grid, isW = (cc, rr) => g[rr] && g[rr][cc] === 'W'
+  return (isW(c, r - 1) ? 1 : 0) | (isW(c + 1, r) ? 2 : 0) | (isW(c, r + 1) ? 4 : 0) | (isW(c - 1, r) ? 8 : 0)
+}
+function drawWall(c, r) {
+  const m = wallMask(c, r)
+  ctx.drawImage(TILE.wall, (m % 4) * 16, Math.floor(m / 4) * 32, 16, 32, c * TS, (r - 1) * TS, TS, TS * 2)
+}
 
 function draw(t) {
   const floor = floorNow()
+  ctx.imageSmoothingEnabled = false
   ctx.clearRect(0, 0, canvas.width, canvas.height)
   if (!floor || !layout) { label('还没有楼层:在项目的 Claude 窗口里用 /hub 开启指挥台', 30, 60, 15, C.muted); return }
+  if (!ready) { label('素材载入中…', 30, 60, 15, C.muted); return }
+  const g = layout.grid
   // 地板
-  ctx.fillStyle = C.floor; ctx.fillRect(0, 0, layout.width, layout.height)
-  for (let gx = 0; gx < layout.width; gx += 24) for (let gy = 0; gy < layout.height; gy += 24)
-    if ((gx + gy) / 24 % 2 === 0) { ctx.fillStyle = C.floor2; ctx.fillRect(gx, gy, 24, 24) }
-  // 任务看板
+  for (let r = 0; r < layout.rows; r++) for (let c = 0; c < layout.cols; c++) {
+    const k = g[r][c]
+    const tile = k === 'R' ? TILE.room : k === 'B' ? TILE.boss : TILE.lobby
+    if (tile) ctx.drawImage(tile, c * TS, r * TS, TS, TS)
+  }
+  // 要按前后排序画的东西:墙、家具、人
+  const items = []
+  const add = (y, fn) => items.push({ y, fn })
+  for (let r = 0; r < layout.rows; r++) for (let c = 0; c < layout.cols; c++) if (g[r][c] === 'W') add((r + 1) * TS - 1, () => drawWall(c, r))
+
+  // 任务看板(挂在墙上)
   const b = layout.board
-  ctx.fillStyle = '#fff'; ctx.fillRect(b.x, b.y, b.w, b.h); ctx.strokeStyle = C.wood; ctx.lineWidth = 4; ctx.strokeRect(b.x, b.y, b.w, b.h)
-  label('任务看板', b.x + 10, b.y + 20, 12, C.ink, 700)
-  tasksOf(floor).slice(0, 5).forEach((row, i) => {
-    label(row.tag.replace(/^任务 · /, ''), b.x + 10, b.y + 40 + i * 18, 12, C.text, 400, 150)
-    label(`${row.done}/${row.total}`, b.x + 170, b.y + 40 + i * 18, 12, row.done === row.total ? C.pos : C.subtle, 600)
+  add(TS * 2, () => {
+    ctx.fillStyle = '#8A6A45'; ctx.fillRect(b.x - 2 * S, b.y - 2 * S, b.w + 4 * S, b.h + 4 * S)
+    ctx.fillStyle = '#FFFFFF'; ctx.fillRect(b.x, b.y, b.w, b.h)
+    label('任务看板', b.x + 10, b.y + 18, 12, C.ink, 700)
+    const rowsT = tasksOf(floor), lh = Math.max(15, (b.h - 30) / 5)
+    rowsT.slice(0, 5).forEach((row, i) => {
+      label(row.tag.replace(/^任务 · /, ''), b.x + 10, b.y + 36 + i * lh, 12, C.text, 400, b.w - 70)
+      label(`${row.done}/${row.total}`, b.x + b.w - 44, b.y + 36 + i * lh, 12, row.done === row.total ? C.pos : C.subtle, 600)
+    })
+    if (rowsT.length === 0) label('还没有进行中的任务', b.x + 10, b.y + 38, 12, C.subtle)
   })
-  if (tasksOf(floor).length === 0) label('还没有进行中的任务', b.x + 10, b.y + 42, 12, C.subtle)
-  // 咖啡机
+  // 大厅摆设
   const cf = layout.coffee
-  px(cf.x, cf.y - 30, 8, 10, C.ink); px(cf.x + 2 * P, cf.y - 24, 4, 2, C.red); label('咖啡', cf.x - 2, cf.y + 2, 11, C.subtle)
-  // 门
-  px(layout.door.x, layout.door.y - 20, 5, 16, C.woodDark); label('门口', layout.door.x, layout.door.y + 42, 11, C.subtle)
+  const bossLeft = layout.boss.x - TS
+  const place = (img, x, y) => { if (img && x + img.width * S <= bossLeft) add(y + img.height * S, () => spr(img, x, y)) }
+  place(IMG.clock, 11.5 * TS, 0)
+  place(IMG.smallTable, cf.x, cf.y - 24 * S)
+  if (IMG.coffee && cf.x + 32 * S <= bossLeft) add(cf.y + 9 * S, () => spr(IMG.coffee, cf.x + 8 * S, cf.y - 17 * S))
+  place(IMG.books, 16 * TS, 0)
+  place(IMG.plant, 18.2 * TS, 1.2 * TS)
+  place(IMG.sofa, 16 * TS, 4.2 * TS)
+  place(IMG.bigPlant, 1 * TS, 3.6 * TS)
+  place(IMG.painting, 19.5 * TS, 0)
   // 老板室
   const bo = layout.boss
-  ctx.fillStyle = C.boss; ctx.fillRect(bo.x, bo.y, bo.w, bo.h); ctx.strokeStyle = C.red; ctx.lineWidth = 2; ctx.strokeRect(bo.x, bo.y, bo.w, bo.h)
-  label('老板室', bo.x + 10, bo.y + 20, 13, C.red, 700)
-  const asked = data.floors.reduce((n, f) => n + f.decisions.length, 0)
-  label(asked ? `${asked} 件等你决定(右边回答)` : '没有要你决定的事', bo.x + 10, bo.y + 40, 12, asked ? C.red : C.subtle)
-  px(bo.x + bo.w - 80, bo.y + 56, 16, 6, C.wood)
+  add(bo.y + 2 * TS, () => spr(IMG.bossChair, bo.x + bo.w / 2 - 8 * S, bo.y + 0.9 * TS))
+  add(bo.y + 3 * TS, () => spr(IMG.desk, bo.x + bo.w / 2 - 24 * S, bo.y + 1.6 * TS))
+  add(bo.y + 3 * TS + 1, () => spr(IMG.pcBack, bo.x + bo.w / 2 - 8 * S, bo.y + 0.9 * TS))
+  add(bo.y + 2 * TS, () => spr(IMG.plant2, bo.x + bo.w - 1.2 * TS, bo.y + 0.2 * TS))
+  add(bo.y + 2 * TS, () => spr(IMG.hanging, bo.x + 0.2 * TS, bo.y - 0.6 * TS))
   // 房间
-  for (const r of layout.rooms) {
-    ctx.fillStyle = '#FBFAF7'; ctx.fillRect(r.x, r.y, r.w, r.h)
-    ctx.strokeStyle = C.wall; ctx.lineWidth = 6; ctx.strokeRect(r.x, r.y, r.w, r.h)
-    ctx.fillStyle = hue(r.name); ctx.fillRect(r.x, r.y, r.w, 6)
-    label(r.name, r.x + 12, r.y + 24, 13, C.ink, 700, r.w - 24)
-    // 椅子
-    for (const d of r.desks) px(d.x + 22, d.y + 26, 10, 9, '#6E7B88')
-  }
   const byId = new Map(floor.employees.map(e => [e.sessionId, e]))
-  const list = [...people.values()].filter(p => !p.gone && (p.visitor || byId.has(p.id))).sort((a, b) => a.y - b.y)
-  const seated = p => !p.path.length && homeOf(p) && Math.abs(p.x - homeOf(p).x) < 2 && Math.abs(p.y - homeOf(p).y) < 2
-  const show = p => { const emp = byId.get(p.id); return !(emp && emp.state === 'offline' && !p.path.length) }
-  // 坐着的人先画,桌子盖在他们腿上
-  for (const p of list) if (seated(p) && show(p)) drawPerson(p, byId.get(p.id), t)
   for (const r of layout.rooms) {
+    add(r.y + TS, () => plate(r.name, r.x + TS + 4, r.y + 6, hue(r.name)))
+    if (r.desks.length < 2) add(r.y + 4 * TS, () => spr(IMG.plant, r.x + r.pw - 2.6 * TS, r.y + 1.8 * TS))
+    add(r.y + 2.2 * TS, () => spr(IMG.bin, r.x + r.pw - 1.9 * TS, r.y + 1.1 * TS))
     for (const d of r.desks) {
       const emp = byId.get(d.id)
-      const off = emp && emp.state === 'offline'
-      ctx.globalAlpha = off ? 0.45 : 1
-      const on = emp && emp.state === 'busy' && Math.floor(t / 400) % 2
-      px(d.x + 64, d.y + 22, 12, 9, C.ink); px(d.x + 67, d.y + 25, 10, 6, on ? C.screenOn : C.screen) // 屏幕
-      px(d.x + 76, d.y + 49, 4, 2, C.ink)
-      px(d.x + 10, d.y + 54, 33, 4, C.wood)                          // 桌面
-      px(d.x + 14, d.y + 66, 2, 5, C.woodDark); px(d.x + 10 + 29 * P, d.y + 66, 2, 5, C.woodDark)
-      ctx.globalAlpha = 1
-      if (emp) {
+      const off = !emp || emp.state === 'offline'
+      const base = d.y + 32 * S
+      add(base, () => spr(IMG.desk, d.x, d.y))
+      const pc = off ? IMG.pcOff : emp.state === 'busy' ? IMG[`pc${1 + Math.floor(t / 300) % 3}`] : IMG.pc1
+      add(base + 0.1, () => spr(pc, d.x + 16 * S, d.y - 12 * S))
+      add(base + 14 * S, () => spr(IMG.chairBack, d.x + 16 * S, d.y + 22 * S))
+      // 工位下面:名字、在做的任务、上下文条
+      add(r.y + r.ph, () => {
+        if (!emp) return
+        const lx = d.x, ly = d.y + 4.15 * TS, mw = UNIT * TS - 10
+        label(emp.label.replace(`${emp.department} · `, ''), lx, ly, 12, C.text, 600, mw)
+        const sub = off ? '离线' : emp.taskTag ? emp.taskTag.replace(/^任务 · /, '') : emp.state === 'busy' ? '工作中' : '空闲'
+        label(sub, lx, ly + 15, 11, emp.taskTag && !off ? C.ink : C.subtle, emp.taskTag ? 600 : 400, mw)
         if (emp.contextPct !== undefined && !off) {
-          const c = emp.contextPct >= 85 ? C.red : emp.contextPct >= 70 ? C.warn : C.border
-          ctx.fillStyle = C.line; ctx.fillRect(d.x + 12, d.y + 86, DESK_W - 30, 4)
-          ctx.fillStyle = c; ctx.fillRect(d.x + 12, d.y + 86, (DESK_W - 30) * Math.min(100, emp.contextPct) / 100, 4)
+          const c = emp.contextPct >= 85 ? C.red : emp.contextPct >= 70 ? C.warn : '#A8A29A'
+          const bw = Math.min(mw, 48 * S)
+          ctx.fillStyle = 'rgba(0,0,0,.12)'; ctx.fillRect(lx, ly + 22, bw, 4)
+          ctx.fillStyle = c; ctx.fillRect(lx, ly + 22, bw * Math.min(100, emp.contextPct) / 100, 4)
         }
-        label(emp.label.replace(`${emp.department} · `, ''), d.x + 12, d.y + 104, 12, C.text, 600, DESK_W - 20)
-        const sub = emp.state === 'offline' ? '离线' : emp.taskTag ? emp.taskTag.replace(/^任务 · /, '') : emp.state === 'busy' ? '工作中' : '空闲'
-        label(sub, d.x + 12, d.y + 119, 11, emp.taskTag && !off ? C.ink : C.subtle, emp.taskTag ? 600 : 400, DESK_W - 20)
-      }
+      })
     }
   }
-  for (const p of list) if (!seated(p) && show(p)) drawPerson(p, byId.get(p.id), t)
+  // 人:坐着的人排在桌子和椅子之间(椅背挡住下半身)
+  const list = [...people.values()].filter(p => !p.gone && (p.visitor || byId.has(p.id)))
+  for (const p of list) {
+    const emp = byId.get(p.id)
+    if (emp && emp.state === 'offline' && !p.path.length) continue
+    const seated = atHome(p)
+    const d = seated && deskOf(p.id)
+    add(d ? d.y + 32 * S + 1 : p.y, () => drawPerson(p, emp, t))
+  }
+  items.sort((a, b) => a.y - b.y)
+  for (const it of items) it.fn()
+  // 老板室的牌子盖在最上面
+  const asked = data.floors.reduce((n, f) => n + f.decisions.length, 0)
+  plate(asked ? `老板室 · ${asked} 件等你决定` : '老板室', bo.x + 6, bo.y + bo.h - 26, C.red)
 }
 
 function tasksOf(floor) {
@@ -300,10 +430,11 @@ function tasksOf(floor) {
 }
 
 // ---------- 每一帧:走路、喝咖啡、去老板室 ----------
+let lastT = 0
 function tick(t) {
+  const dt = Math.min(50, t - lastT || 16); lastT = t
   const floor = floorNow()
   if (floor && layout) {
-    const byId = new Map(floor.employees.map(e => [e.sessionId, e]))
     const askers = new Set(floor.decisions.map(d => d.fromSession))
     for (const emp of floor.employees) {
       if (emp.state === 'offline') continue
@@ -312,32 +443,34 @@ function tick(t) {
       const home = homeOf(p)
       // 等老板决定:站到老板室门口
       if (askers.has(emp.sessionId)) {
-        const spot = { x: layout.boss.x - 40 - (p.id.charCodeAt(0) % 4) * 26, y: layout.boss.y + layout.boss.h - 40 }
-        if (Math.abs(p.x - spot.x) > 2 || Math.abs(p.y - spot.y) > 2) walkTo(p, spot)
+        const spot = { x: layout.boss.door.x - 20 * S - (hash(p.id) % 4) * 18 * S, y: layout.boss.door.y }
+        if (Math.abs(p.x - spot.x) > 2 || Math.abs(p.y - spot.y) > 2) walkTo(p, spot, q => { q.face = 'up' })
         p.standing = '?'
         continue
       }
       p.standing = ''
-      if (home && (Math.abs(p.x - home.x) > 2 || Math.abs(p.y - home.y) > 2) && !p.atCoffee) { walkTo(p, home); continue }
+      if (home && (Math.abs(p.x - home.x) > 2 || Math.abs(p.y - home.y) > 2) && !p.atCoffee) { walkTo(p, home, q => { q.face = 'up' }); continue }
       // 空闲的偶尔去倒咖啡;两个人碰上就聊两句
       if (emp.state === 'idle' && Date.now() > p.nextCoffee) {
         p.nextCoffee = Date.now() + 25000 + Math.random() * 40000
-        const spot = { x: layout.coffee.x + 30 + Math.random() * 60, y: layout.coffee.y - 20 }
+        const spot = { x: layout.coffee.x + (Math.random() * 3 - 0.5) * TS, y: layout.coffee.y + TS * 1.4 }
         walkTo(p, spot, q => {
-          q.atCoffee = true; q.wait = 6000
+          q.atCoffee = true; q.wait = 6000; q.face = 'up'
           const mate = [...people.values()].find(o => o !== q && o.atCoffee)
-          if (mate) { q.bubble = '…'; q.bubbleUntil = Date.now() + 4000; mate.bubble = '哈'; mate.bubbleUntil = Date.now() + 4000 }
-          setTimeout(() => { q.atCoffee = false; const h = homeOf(q); if (h) walkTo(q, h) }, 6000)
+          if (mate) { q.face = mate.x > q.x ? 'right' : 'left'; mate.face = mate.x > q.x ? 'left' : 'right'; q.bubble = '…'; q.bubbleUntil = Date.now() + 4000; mate.bubble = '哈'; mate.bubbleUntil = Date.now() + 4000 }
+          setTimeout(() => { q.atCoffee = false; const h = homeOf(q); if (h) walkTo(q, h, z => { z.face = 'up' }) }, 6000)
         })
       }
     }
   }
+  const speed = 0.075 * S * dt
   for (const p of people.values()) {
-    if (p.wait > 0) { p.wait -= 16; continue }
+    if (p.wait > 0) { p.wait -= dt; p.moving = false; continue }
     const next = p.path[0]
-    if (!next) continue
-    const dx = next.x - p.x, dy = next.y - p.y, dist = Math.hypot(dx, dy), speed = 2.2
-    if (dist <= speed) { p.x = next.x; p.y = next.y; p.path.shift(); if (next.then) next.then(p) }
+    if (!next) { p.moving = false; continue }
+    const dx = next.x - p.x, dy = next.y - p.y, dist = Math.hypot(dx, dy)
+    if (dist > 0.5) { p.moving = true; p.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up') }
+    if (dist <= speed) { p.x = next.x; p.y = next.y; p.path.shift(); if (!p.path.length) { p.moving = false; p.face = p.dir || p.face }; if (next.then) next.then(p) }
     else { p.x += dx / dist * speed; p.y += dy / dist * speed }
   }
   draw(t)
@@ -429,8 +562,8 @@ canvas.addEventListener('mousemove', ev => {
   const floor = floorNow()
   if (!floor || !layout) return
   const r = canvas.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top
-  const hit = layout.rooms.flatMap(room => room.desks).find(d => x >= d.x && x <= d.x + DESK_W && y >= d.y && y <= d.y + DESK_H)
-  const p = [...people.values()].find(q => !q.visitor && x >= q.x - 4 && x <= q.x + 34 && y >= q.y - 4 && y <= q.y + 50)
+  const hit = layout.rooms.flatMap(room => room.desks).find(d => x >= d.x && x <= d.x + UNIT * TS - 16 && y >= d.y - 12 * S && y <= d.y + 4.15 * TS + 30)
+  const p = [...people.values()].find(q => !q.visitor && !q.gone && x >= q.x - 8 * S && x <= q.x + 8 * S && y >= q.y - 32 * S && y <= q.y)
   const emp = floor.employees.find(e => e.sessionId === (p ? p.id : hit ? hit.id : ''))
   if (!emp) { tip.style.display = 'none'; return }
   const plan = emp.plan ? `<br>第 ${Math.min(emp.plan.done + 1, emp.plan.total)}/${emp.plan.total} 步:${esc(emp.plan.current)}` : ''
