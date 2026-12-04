@@ -59,6 +59,8 @@ export type HubHandoff = {
   note?: string
   // 从任务窗口(没选部门、一件事开一个对话的窗口)交出来的:from 是「任务 · …」,结果只回提醒给那个会话
   fromTask?: boolean
+  // 交给任务窗口的(部门交回给交过事的任务窗口):toSession 是那个会话
+  toTask?: boolean
   // 从队列里清掉的时间:面板不再显示,文件留着当存档(插件删不了文件)
   clearedAt?: number
 }

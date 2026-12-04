@@ -18,6 +18,7 @@ import {
   acceptPrompt,
   answerPrompt,
   buildHandoff,
+  knownTaskWindows,
   newDecisionId,
   rulesText,
   taskLabelFrom,
@@ -421,6 +422,11 @@ const sender = async ($: EngineInterface) => {
 // 交给这个窗口的:按会话认,窗口重开过就按部门名认
 const isMine = (item: HubHandoff, me: { sessionId: string; name: string }) =>
   item.toSession === me.sessionId || (me.name !== '' && item.to === me.name)
+// 已接手、还没标完成的:每一轮写进系统提示,做完才记得 handoff_done
+const acceptedFor = async ($: EngineInterface, me: { sessionId: string; name: string }) =>
+  (await loadHandoffs($))
+    .filter(one => one.status === 'accepted' && isMine(one, me))
+    .map(one => ({ id: one.id, from: one.from, title: one.title, acceptedAgo: ago(one.updatedAt) }))
 const isSentByMe = (item: HubHandoff, me: { sessionId: string; name: string }) =>
   item.fromSession === me.sessionId || (me.name !== '' && item.from === me.name)
 
@@ -455,8 +461,9 @@ const closeHandoff = async ($: EngineInterface, id: string) => {
 // 每 5 秒:有新交接弹一次提醒;结束超过 1 小时的记下清掉的时间(文件留着当存档)
 const checkInbox = async ($: EngineInterface) => {
   try {
+    // 任务窗口也收:部门可以把东西交回给交过事的任务窗口(按会话认)
     const me = await myName($)
-    if (!me.name) return
+    const who = await sender($)
     const all = await loadHandoffs($)
     const now = Date.now()
     for (const one of all) {
@@ -471,7 +478,7 @@ const checkInbox = async ($: EngineInterface) => {
     void openPane($)
     for (const one of fresh) {
       $.ui.toast(`${one.from} 交接给你:${one.title}。在指挥台按「接手」才开始。`, { timeoutMs: 12000 })
-      void $.ui.notify(`${one.from}:${one.title}`, { title: `${me.name} 收到交接` }).catch(() => undefined)
+      void $.ui.notify(`${one.from}:${one.title}`, { title: `${who.name} 收到交接` }).catch(() => undefined)
     }
   } catch {
     // 看不到队列不影响工作
@@ -676,13 +683,15 @@ export const register: Register = on => {
         ...composed,
         sections: [
           ...composed.sections,
-          { id: 'team-hub', text: taskRulesText(board.project, who.name, dutiesOf(board), sent, asked), scope: 'session' as const },
+          {
+            id: 'team-hub',
+            text: taskRulesText(board.project, who.name, dutiesOf(board), sent, asked, await acceptedFor($, me)),
+            scope: 'session' as const,
+          },
         ],
       }
     }
-    const open = (await loadHandoffs($))
-      .filter(one => one.status === 'accepted' && isMine(one, me))
-      .map(one => ({ id: one.id, from: one.from, title: one.title, acceptedAgo: ago(one.updatedAt) }))
+    const open = await acceptedFor($, me)
     const asked = (await loadDecisions($))
       .filter(one => one.status === 'open' && (one.fromSession === me.sessionId || one.from === me.name))
       .map(one => ({ id: one.id, question: one.question }))
@@ -732,22 +741,28 @@ export const register: Register = on => {
         }
         await setName($, value)
       }
-      const sent = (await loadHandoffs($)).filter(one => isSentByMe(one, self))
+      const queue = await loadHandoffs($)
+      const sent = queue.filter(one => isSentByMe(one, self))
       const pending = await read($, repliesPending)
       const back = sent.filter(one => pending.includes(one.id))
       const running = sent.filter(one => one.status === 'waiting' || one.status === 'accepted')
+      // 部门交回给这个任务窗口、等老板接手的
+      const incoming = queue.filter(one => one.status === 'waiting' && isMine(one, self))
+      const urgent = back.length > 0 || incoming.length > 0
       const text =
-        back.length > 0
+        incoming.length > 0
+          ? `${incoming.length === 1 ? `${incoming[0].from} 交来「${clip(incoming[0].title, 16)}」` : `${incoming.length} 条交接交给你`} · 在指挥台按「接手」`
+          : back.length > 0
           ? `${back.length === 1 ? `${back[0].to} ${back[0].status === 'done' ? '做完了' : '退回了'}` : `${back.length} 条交接有结果`} · 说「继续」接着做`
           : running.length > 0
             ? `任务窗口 · 交出去 ${running.length} 条在进行`
             : '任务窗口 · 不用加入也能交接给部门'
       return (
         <Box flexDirection="row" gap={1} alignItems="center">
-          <Button key="hub-open" variant={back.length > 0 ? 'primary' : 'secondary'} onPress={() => openPane($)}>
+          <Button key="hub-open" variant={urgent ? 'primary' : 'secondary'} onPress={() => openPane($)}>
             指挥台
           </Button>
-          <Text color={back.length > 0 ? 'warning' : undefined} dimColor={back.length === 0} wrap="truncate-end">
+          <Text color={urgent ? 'warning' : undefined} dimColor={!urgent} wrap="truncate-end">
             {text}
           </Text>
           {Select !== undefined ? <Select key="hub-join" label="设为部门" options={options} onSelect={value => void choose(value)} /> : ''}
@@ -779,7 +794,7 @@ export const register: Register = on => {
     const board = await loadBoard($)
     if (!board) return { result: '这个项目没开指挥台,交接没写进去。' }
     // 没选部门的窗口以任务窗口的身份交接
-    const made = buildHandoff(await loadAll($), await sender($), input, dutiesOf(board))
+    const made = buildHandoff(await loadAll($), await sender($), input, dutiesOf(board), knownTaskWindows(await loadHandoffs($), Date.now()))
     if (made.item) await saveHandoff($, made.item)
     return { result: made.text }
   })

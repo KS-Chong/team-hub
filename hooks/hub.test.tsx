@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { buildHandoff, knownTaskWindows } from './handoff'
 
 const ROOT = 'C:/proj'
 const BOARD = 'C:/home/.claude/team-hub/boards/C-proj'
@@ -503,4 +504,59 @@ test('任务窗口:不选部门也能交接,名字取第一句;部门做完只�
   const after = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'AbovePrompt', props: BAND })
   expect(await after.find({ text: /说「继续」/ })).toBeUndefined()
   await after.unmount()
+})
+
+test('部门交回给任务窗口:收件名写任务窗口的名字就能交;任务窗口弹提醒、按「接手」开始,做完能 handoff_done', async ($, on) => {
+  const clock = mock.clock(on, { now: Date.now() })
+  const disk = setup(on, { departments: { 代码部门: '页面', 页面优化: '优化' } })
+  on('prompt.compose', () => ({ sections: [{ id: 'base', text: 'base', scope: 'shared' }] }) as any)
+  disk.status('sess-code', { name: '代码部门' })
+  disk.status('sess-polish', { name: '页面优化' })
+  // 这个窗口是任务窗口,之前交过一件事给代码部门
+  disk.handoff('H-first', { from: '任务 · 优化官网页面', fromSession: ME, fromTask: true, to: '代码部门', toSession: 'sess-code', status: 'done' })
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as any)
+  // 代码部门交回给这个任务窗口
+  disk.handoff('H-back', { from: '代码部门', fromSession: 'sess-code', to: '任务 · 优化官网页面', toSession: ME, toTask: true, title: '取数函数已接上' })
+  await clock.advance(5000)
+  expect(disk.toasts.some(t => t.startsWith('代码部门 交接给你:取数函数已接上'))).toBe(true)
+
+  const band = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'AbovePrompt', props: BAND })
+  expect(await band.find({ text: '代码部门 交来「取数函数已接上」 · 在指挥台按「接手」' })).toBeDefined()
+  await band.unmount()
+
+  const pane = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'Pane', requestId: 'team-hub', props: PANE_PROPS })
+  await pane.press({ key: 'ok-H-back' } as any)
+  await pane.unmount()
+  expect(disk.queued('H-back').status).toBe('accepted')
+  expect(disk.prompts.at(-1)).toContain('【接手交接 H-back】来自 代码部门')
+
+  const section = ((await $.prompt.compose(COMPOSE)) as any).sections.find((one: any) => one.id === 'team-hub').text
+  expect(section).toContain('你是任务窗口')
+  expect(section).toContain('H-back:代码部门 交来的「取数函数已接上」')
+
+  const done = await $.tool.call({ tool: 'mcp__team-hub__handoff_done', id: 'H-back', note: '页面接好了' } as any)
+  expect(JSON.stringify(done)).toContain('已把 H-back 标为做完')
+})
+
+test('交接给任务窗口:按名字认交过事的任务窗口;部门名优先,对不上才认任务窗口', async () => {
+
+  const now = Date.now()
+  const queue = [
+    { id: 'H-1', from: '任务 · 优化官网页面', fromSession: 'sess-task', fromTask: true, to: '代码部门', toSession: 'sess-code', title: 't', body: 'b', status: 'done', createdAt: now, updatedAt: now },
+    { id: 'H-2', from: '任务 · 很久以前', fromSession: 'sess-old', fromTask: true, to: '代码部门', toSession: 'sess-code', title: 't', body: 'b', status: 'done', createdAt: 0, updatedAt: 0 },
+  ] as any
+  const tasks = knownTaskWindows(queue, now)
+  expect(tasks).toEqual([{ sessionId: 'sess-task', name: '任务 · 优化官网页面' }])
+  const depts = [
+    { sessionId: 'sess-code', name: '代码部门', state: 'idle', last: '', at: 0 },
+    { sessionId: 'sess-sql', name: 'SQL 数据部门', state: 'idle', last: '', at: 0 },
+  ] as any
+  const me = { sessionId: 'sess-sql', name: 'SQL 数据部门' }
+  const made = buildHandoff(depts, me, { to: '优化官网页面', title: '数据好了', body: '见下' }, {}, tasks)
+  expect(made.item).toMatchObject({ to: '任务 · 优化官网页面', toSession: 'sess-task', toTask: true })
+  const dept = buildHandoff(depts, me, { to: '代码部门', title: 't', body: 'b' }, {}, tasks)
+  expect(dept.item).toMatchObject({ to: '代码部门', toSession: 'sess-code' })
+  expect(dept.item?.toTask).toBeUndefined()
+  const miss = buildHandoff(depts, me, { to: '官网', title: 't', body: 'b' }, {}, [])
+  expect(miss.item).toBeUndefined()
 })

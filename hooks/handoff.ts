@@ -16,7 +16,7 @@ export const HANDOFF_SPEC = {
   inputSchema: {
     type: 'object',
     properties: {
-      to: { type: 'string', description: '收件部门的名称,照指挥台上的写(例如「前端部门」),写一部分也能认' },
+      to: { type: 'string', description: '收件部门的名称,照指挥台上的写(例如「前端部门」),写一部分也能认;也可以写给交过事给你们的任务窗口(例如「任务 · 优化官网页面」)' },
       title: { type: 'string', description: '一句话标题,例如「订单报表的数据层已接上」' },
       body: { type: 'string', description: '交接正文,Markdown' },
     },
@@ -55,13 +55,33 @@ export const findDepartment = (all: HubStatus[], me: string, to: string) => {
   return { match: partial.length === 1 ? partial[0] : undefined, candidates: partial }
 }
 
+// 任务窗口没有状态文件:从队列里认 —— 交接过东西的任务窗口(一个会话一个,名字取最新那条)
+export type TaskWindow = { sessionId: string; name: string }
+export const knownTaskWindows = (handoffs: HubHandoff[], now: number, days = 14): TaskWindow[] => {
+  const latest = new Map<string, HubHandoff>()
+  for (const one of handoffs) {
+    if (!one.fromTask || now - one.updatedAt > days * 86400000) continue
+    const seen = latest.get(one.fromSession)
+    if (!seen || seen.createdAt < one.createdAt) latest.set(one.fromSession, one)
+  }
+  return [...latest.values()].map(one => ({ sessionId: one.fromSession, name: one.from }))
+}
+
 // 只拼出一条交接,写文件由调用方做
 export const buildHandoff = (
-  all: HubStatus[],
+  departments: HubStatus[],
   me: { sessionId: string; name: string; isTask?: boolean },
   input: { to?: unknown; title?: unknown; body?: unknown },
   duties: Record<string, string> = {},
+  tasks: TaskWindow[] = [],
 ): { text: string; item?: HubHandoff } => {
+  // 部门优先;任务窗口只在名字没对上任何部门时才认(避免「任务 · 改代码部门的页」抢走「代码部门」)
+  const taskSet = new Set(tasks.map(one => one.sessionId))
+  const asStatus = tasks
+    .filter(one => !departments.some(d => d.sessionId === one.sessionId))
+    .map(one => ({ sessionId: one.sessionId, name: one.name, state: 'idle', last: '', at: 0 }) as HubStatus)
+  const deptHit = findDepartment(departments, me.sessionId, String(input.to ?? '')).match
+  const all = deptHit ? departments : [...departments, ...asStatus]
   const to = String(input.to ?? '')
   const title = String(input.title ?? '').trim()
   const body = String(input.body ?? '').trim()
@@ -81,6 +101,7 @@ export const buildHandoff = (
     fromSession: me.sessionId,
     to: match.name,
     toSession: match.sessionId,
+    ...(taskSet.has(match.sessionId) ? { toTask: true } : {}),
     title,
     body,
     status: 'waiting',
@@ -190,16 +211,18 @@ export const taskRulesText = (
   duties: Record<string, string>,
   sent: SentHandoff[] = [],
   asked: { id: string; question: string }[] = [],
+  open: OpenHandoff[] = [],
 ) => {
   const list = Object.entries(duties)
     .map(([name, duty]) => `- ${name}:${duty || '(没写分工)'}`)
     .join('\n')
   return [
     `# ${project} 指挥台:你是任务窗口`,
-    `这个项目同时开了几个 Claude 窗口:几个长期的部门窗口,加上老板一件事开一个对话的任务窗口。你是任务窗口「${label}」,不是部门,别的窗口不会交接给你。`,
+    `这个项目同时开了几个 Claude 窗口:几个长期的部门窗口,加上老板一件事开一个对话的任务窗口。你是任务窗口「${label}」,不是部门;只有你交过事的部门会把相关的东西交回给你。`,
     list ? `部门与分工:\n${list}` : '',
     '- 小改动你可以自己顺手做。要部门接着做的(老板说明了,或者你判断该交给某个部门时先向老板建议),用 handoff 工具写进交接队列,不要在聊天里写「下面这段可以转给 X」让老板转述。正文要能独立看懂:做了什么、对方要用的函数 / 文件 / 字段、必须遵守的规矩、没做完或没核验的部分。',
-    '- 交出去以后不用等着;部门做完时这个窗口会弹提醒,老板回来说「继续」时,你根据下面列的结果汇总或安排下一步。你不用调用 handoff_done(那是收件部门用的)。',
+    '- 交出去以后不用等着;部门做完时这个窗口会弹提醒,老板回来说「继续」时,你根据下面列的结果汇总或安排下一步。你交出去的那些不用调用 handoff_done(那是收件部门用的)。',
+    '- 部门交回给你的交接:老板在指挥台按「接手」后才开始,先用三五句说打算怎么做;做完向老板汇报后调用 handoff_done 标为完成。',
     '- 三步以上的任务先用 TodoWrite 列步骤清单,做一步勾一步。',
     '- 「做完」分层说:本地改好 / 测试通过 / 已提交 / 已推送 / 已部署是不同的事,分开讲;没做的照实说没做,不说「应该已经」。',
     '- 需要老板拍板才做得下去时,用 ask_decision 登记到「等你决定」,然后停下来等;老板在聊天里直接回答了,就用 close_decision 把它拿掉。',
@@ -209,6 +232,7 @@ export const taskRulesText = (
           '你交出去的交接:',
           ...sent.map(one => `- ${one.id} → ${one.to}「${one.title}」:${SENT_LABEL[one.status]}${one.note ? `。对方说:${one.note}` : ''}`),
         ].join('\n'),
+    openList(open),
     asked.length === 0
       ? ''
       : ['你登记了、老板还没回答的问题:', ...asked.map(one => `- ${one.id}:${one.question}`)].join('\n'),
