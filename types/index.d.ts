@@ -30,6 +30,28 @@ export type HubStatus = {
   seat?: number
   // 这个员工手上那件事属于哪个任务(接手交接时带过来的),面板上写「在做『…』」
   taskTag?: string
+  // 上下文用了多少(0–100):快满了老板就让他换班
+  contextPct?: number
+  // 换班交完笔记了:不再派活,员工号空出来,窗口可以关
+  retired?: boolean
+}
+
+// 换班:老板按「换班」→ 旧窗口写交班笔记(shift_note)→ 同部门空闲的员工(或新开的窗口)接班,手上的交接转过去
+export type HubShift = {
+  id: string
+  department: string
+  from: string
+  fromSession: string
+  // asked = 老板按了换班、等旧窗口写;writing = 已经叫它写了;written = 写好了等人接;claimed = 有人接了
+  status: 'asked' | 'writing' | 'written' | 'claimed'
+  note?: string
+  tag?: string
+  // 转给接班人的交接(旧窗口手上还在等 / 已接手的)
+  handoffs?: string[]
+  claimedBy?: string
+  claimedName?: string
+  createdAt: number
+  updatedAt: number
 }
 
 // 等老板拍板的事:AI 用 ask_decision 登记,面板最上面列出来,老板回答后把答案送回那个窗口
@@ -106,6 +128,7 @@ declare module 'claude-code' {
       repliesPending: string[]
       currentTag: string
       reassigning: string
+      retired: boolean
     }
   }
 }

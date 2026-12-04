@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { HubBoard, HubDecision, HubHandoff, HubPlan, HubStatus, HubStep } from '../types'
+import type { HubBoard, HubDecision, HubHandoff, HubPlan, HubShift, HubStatus, HubStep } from '../types'
 import { W, boardSvg, emptyQueueSvg, handoffRowSvg, offlineCardSvg, sectionSvg, usageTone } from './board-svg'
 import type { UsageMeter } from './board-svg'
 import { estimate, median, remainingText } from './estimate'
@@ -14,6 +14,8 @@ import {
   HANDOFF_DONE_TOOL,
   HANDOFF_SPEC,
   HANDOFF_TOOL,
+  SHIFT_SPEC,
+  SHIFT_TOOL,
   acceptAllPrompt,
   acceptPrompt,
   answerPrompt,
@@ -22,7 +24,9 @@ import {
   knownTaskWindows,
   tagOf,
   newDecisionId,
+  newShiftId,
   rulesText,
+  shiftPrompt,
   taskLabelFrom,
   taskRulesText,
 } from './handoff'
@@ -55,11 +59,14 @@ const repliesPending = atom({ plugin: 'team-hub', key: 'repliesPending' } as con
 const currentTag = atom({ plugin: 'team-hub', key: 'currentTag' } as const, '')
 // 正在给哪一条交接改派员工
 const reassigning = atom({ plugin: 'team-hub', key: 'reassigning' } as const, '')
+// 这个窗口换班交过笔记了:不再接活
+const retired = atom({ plugin: 'team-hub', key: 'retired' } as const, false)
 
 const HANDOFF_FULL = `mcp__team-hub__${HANDOFF_TOOL}`
 const HANDOFF_DONE_FULL = `mcp__team-hub__${HANDOFF_DONE_TOOL}`
 const DECISION_FULL = `mcp__team-hub__${DECISION_TOOL}`
 const DECISION_CLOSE_FULL = `mcp__team-hub__${DECISION_CLOSE_TOOL}`
+const SHIFT_FULL = `mcp__team-hub__${SHIFT_TOOL}`
 
 // 做完一轮超过这么久,才通知其他窗口「XX 部门做完了」;短的来回不吵
 const NOTIFY_DONE_AFTER = 3 * 60000
@@ -143,7 +150,32 @@ const registerTools = async ($: EngineInterface) => {
   await $.tool.register(HANDOFF_DONE_SPEC)
   await $.tool.register(DECISION_SPEC)
   await $.tool.register(DECISION_CLOSE_SPEC)
+  await $.tool.register(SHIFT_SPEC)
 }
+
+// ---------- 换班 ----------
+
+const shiftDir = async ($: EngineInterface) => `${await boardDir($)}/shifts`
+
+const loadShifts = async ($: EngineInterface) => {
+  const dir = await shiftDir($)
+  if (!(await $.fs.exists(dir))) return [] as HubShift[]
+  const entries = (await $.fs.list(dir)).filter(one => one.kind === 'file' && one.name.endsWith('.json'))
+  const all = await Promise.all(
+    entries.map(one =>
+      $.fs
+        .read(`${dir}/${one.name}`)
+        .then(text => JSON.parse(String(text)) as HubShift)
+        .catch(() => undefined),
+    ),
+  )
+  return all.filter((one): one is HubShift => one !== undefined).sort((a, b) => a.createdAt - b.createdAt)
+}
+
+const saveShift = async ($: EngineInterface, item: HubShift) =>
+  $.fs.write(`${await shiftDir($)}/${item.id}.json`, JSON.stringify(item, null, 2))
+
+const SHIFT_ACTIVE: HubShift['status'][] = ['asked', 'writing', 'written']
 
 // ---------- 等你决定 ----------
 
@@ -211,6 +243,7 @@ const describe = (tool: string, input: Record<string, unknown>) => {
   if (tool === HANDOFF_DONE_FULL) return `交接 ${String(input.id ?? '')} 做完`
   if (tool === DECISION_FULL) return `等你决定:${clip(String(input.question ?? ''), 30)}`
   if (tool === DECISION_CLOSE_FULL) return `问题 ${String(input.id ?? '')} 已答`
+  if (tool === SHIFT_FULL) return '写交班笔记'
   return `用 ${tool.replace(/^mcp__[^_]+__/, '')}`
 }
 
@@ -258,11 +291,21 @@ const trackSteps = async ($: EngineInterface, tool: string, input: Record<string
   }
 }
 
+// 这个窗口的上下文用了多少
+const contextOf = async ($: EngineInterface) => {
+  try {
+    const pct = (await $.session.usage()).context.percent
+    return typeof pct === 'number' ? Math.round(pct) : undefined
+  } catch {
+    return undefined
+  }
+}
+
 // 员工号:同部门里一天内还在的员工占着的号不给,取最小的空位
 const freeSeat = async ($: EngineInterface, department: string, sessionId: string) => {
   const used = new Set(
     (await readStatuses($))
-      .filter(one => one.name === department && one.sessionId !== sessionId && Date.now() - (one.seen ?? one.at) < 24 * 3600000 && one.seat)
+      .filter(one => one.name === department && one.sessionId !== sessionId && !one.retired && Date.now() - (one.seen ?? one.at) < 24 * 3600000 && one.seat)
       .map(one => one.seat as number),
   )
   let seat = 1
@@ -294,6 +337,7 @@ const report = async ($: EngineInterface, state: HubStatus['state'], action?: st
     const previous = done ?? saved?.lastDone
     const seat = saved?.name === department && saved.seat ? saved.seat : await freeSeat($, department, sessionId)
     const tag = await read($, currentTag)
+    const contextPct = await contextOf($)
     const startedAt = await read($, since)
     const mark = await read($, stepMark)
     const currentTask = await read($, task)
@@ -313,6 +357,8 @@ const report = async ($: EngineInterface, state: HubStatus['state'], action?: st
       typicalStepMs: median(await readHistory($, await historyKey($, 'stepms', department))),
       seat,
       taskTag: tag || undefined,
+      contextPct,
+      retired: (await read($, retired)) || undefined,
     }
     await $.fs.write(path, JSON.stringify(status, null, 2))
   } catch {
@@ -327,7 +373,8 @@ const beat = async ($: EngineInterface) => {
     const path = `${await statusDir($)}/${await $.session.id()}.json`
     const saved = JSON.parse(String(await $.fs.read(path))) as HubStatus
     const state: HubStatus['state'] = (await read($, since)) > 0 ? 'busy' : 'idle'
-    await $.fs.write(path, JSON.stringify({ ...saved, state, seen: Date.now() }, null, 2))
+    const contextPct = (await contextOf($)) ?? saved.contextPct
+    await $.fs.write(path, JSON.stringify({ ...saved, state, seen: Date.now(), contextPct }, null, 2))
   } catch {
     await report($, (await read($, since)) > 0 ? 'busy' : 'idle')
   }
@@ -338,6 +385,9 @@ const setName = async ($: EngineInterface, wanted: string, duty?: string) => {
   const board = await enableBoard($)
   // 选了并掉的旧部门名:直接当新部门的员工
   const value = board.aliases?.[wanted] ?? wanted
+  // 交过班的窗口重新选部门 = 复职
+  await update($, retired, () => false)
+  await $.store.set(`retired:${await $.session.id()}`, false)
   const known = board.departments[value]
   if (!known || (duty !== undefined && duty !== '')) {
     await saveBoard($, { ...board, departments: { ...board.departments, [value]: { duty: duty ?? known?.duty ?? '' } } })
@@ -366,7 +416,7 @@ const OFFLINE_AFTER = 3 * 60000
 
 // 超过 3 分钟没心跳就当离线(窗口被直接关掉时不一定来得及写「离线」)
 const withLiveness = (one: HubStatus, now: number): HubStatus =>
-  one.state !== 'offline' && now - (one.seen ?? one.at) > OFFLINE_AFTER ? { ...one, state: 'offline' } : one
+  one.state !== 'offline' && (one.retired || now - (one.seen ?? one.at) > OFFLINE_AFTER) ? { ...one, state: 'offline' } : one
 
 // 离线卡片上的 ×:只收起卡片(那个窗口再开工会自己回来),或者连部门一起删(「选部门」里不再列)
 const hideCard = async ($: EngineInterface, sessionId: string) => {
@@ -513,6 +563,86 @@ const takeOver = async ($: EngineInterface, items: HubHandoff[]) => {
   if (tag) {
     await update($, currentTag, () => tag)
     await $.store.set(`tag:${me}`, tag)
+  }
+}
+
+// 老板按「换班」:窗口还开着就叫它写交班笔记;已经关了就直接把它手上的交接放出来等人接
+const startShift = async ($: EngineInterface, sessionId: string) => {
+  const target = (await loadAll($)).find(one => one.sessionId === sessionId)
+    ?? (await readStatuses($)).find(one => one.sessionId === sessionId)
+  if (!target) return
+  if ((await loadShifts($)).some(one => one.fromSession === sessionId && SHIFT_ACTIVE.includes(one.status))) return
+  const now = Date.now()
+  const base: HubShift = {
+    id: newShiftId(),
+    department: target.name,
+    from: employeeLabel(target, await loadAll($)),
+    fromSession: sessionId,
+    status: 'asked',
+    createdAt: now,
+    updatedAt: now,
+  }
+  if (target.state === 'offline') {
+    const handoffs = (await loadHandoffs($))
+      .filter(one => one.toSession === sessionId && (one.status === 'waiting' || one.status === 'accepted'))
+      .map(one => one.id)
+    await saveShift($, { ...base, status: 'written', note: '(这个窗口已经关了,没写交班笔记;看转过来的交接内容接着做)', tag: target.taskTag, handoffs })
+    try {
+      const path = `${await statusDir($)}/${sessionId}.json`
+      const saved = JSON.parse(String(await $.fs.read(path))) as HubStatus
+      await $.fs.write(path, JSON.stringify({ ...saved, retired: true }, null, 2))
+    } catch {
+      // 状态文件没了就算了
+    }
+    $.ui.toast(`${base.from} 已经离线:手上的交接等同部门空闲的员工接`)
+    return
+  }
+  await saveShift($, base)
+  $.ui.toast(`已叫 ${base.from} 写交班笔记`)
+}
+
+// 每 5 秒:老板叫我换班就写笔记;我空闲、同部门有人交了班,我来接
+const checkShifts = async ($: EngineInterface) => {
+  try {
+    if (!(await loadBoard($))) return
+    const me = await $.session.id()
+    const shifts = await loadShifts($)
+    const asked = shifts.find(one => one.fromSession === me && one.status === 'asked')
+    if (asked) {
+      await saveShift($, { ...asked, status: 'writing', updatedAt: Date.now() })
+      await $.prompt.submit({ text: shiftPrompt() })
+      return
+    }
+    const department = await read($, name)
+    if (!department || (await read($, retired)) || (await read($, since)) > 0) return
+    const ready = shifts.find(one => one.status === 'written' && one.department === department && one.fromSession !== me)
+    if (!ready) return
+    // 接之前再读一次:另一个空闲的员工可能刚接走
+    const fresh = (await loadShifts($)).find(one => one.id === ready.id)
+    if (!fresh || fresh.status !== 'written') return
+    const all = await loadAll($)
+    const self = all.find(one => one.sessionId === me)
+    await saveShift($, {
+      ...fresh,
+      status: 'claimed',
+      claimedBy: me,
+      claimedName: self ? employeeLabel(self, all) : department,
+      updatedAt: Date.now(),
+    })
+    const now = Date.now()
+    const moved = (await loadHandoffs($)).filter(
+      one => (fresh.handoffs ?? []).includes(one.id) && (one.status === 'waiting' || one.status === 'accepted'),
+    )
+    for (const one of moved) await saveHandoff($, { ...one, to: department, toSession: me, assigned: true, updatedAt: now })
+    if (fresh.tag) {
+      await update($, currentTag, () => fresh.tag as string)
+      await $.store.set(`tag:${me}`, fresh.tag)
+    }
+    void openPane($)
+    $.ui.toast(`你接了 ${fresh.from} 的班:交班笔记${moved.length > 0 ? `和 ${moved.length} 条交接` : ''}转给你了。说「继续」接着做。`, { timeoutMs: 15000 })
+    void $.ui.notify(`${fresh.from} 的交班笔记转给你了`, { title: `${department} 接班` }).catch(() => undefined)
+  } catch {
+    // 换班读不到就等下一次
   }
 }
 
@@ -731,6 +861,8 @@ export const register: Register = on => {
     const savedTag = await $.store.get(`tag:${await $.session.id()}`)
     await update($, currentTag, () => (typeof savedTag === 'string' ? savedTag : ''))
     await update($, reassigning, () => '')
+    const wasRetired = (await $.store.get(`retired:${await $.session.id()}`)) === true
+    await update($, retired, () => wasRetired)
     const savedTask = await $.store.get(`task:${await $.session.id()}`)
     if (typeof savedTask === 'string' && savedTask !== '') await update($, taskLabel, () => savedTask)
     const saved = await $.store.get(`name:${await $.session.id()}`)
@@ -756,6 +888,7 @@ export const register: Register = on => {
       void checkDone($)
       void checkReplies($)
       void deliverAnswers($)
+      void checkShifts($)
     })
     $.clock.every(30000, () => {
       void beat($)
@@ -806,7 +939,21 @@ export const register: Register = on => {
       ...composed,
       sections: [
         ...composed.sections,
-        { id: 'team-hub', text: rulesText(board.project, department, dutiesOf(board), open, asked), scope: 'session' as const },
+        {
+          id: 'team-hub',
+          text: rulesText(
+            board.project,
+            department,
+            dutiesOf(board),
+            open,
+            asked,
+            (await loadShifts($))
+              .filter(one => one.status === 'claimed' && one.claimedBy === me.sessionId && Date.now() - one.updatedAt < 3 * 86400000)
+              .map(one => ({ from: one.from, note: one.note ?? '' })),
+            await read($, retired),
+          ),
+          scope: 'session' as const,
+        },
       ],
     }
   })
@@ -877,6 +1024,17 @@ export const register: Register = on => {
       )
     }
 
+    if (await read($, retired)) {
+      const { Box, Button, Text } = $.ui.resolve(e)
+      return (
+        <Box flexDirection="row" gap={1} alignItems="center">
+          <Button key="hub-open" onPress={() => openPane($)}>
+            指挥台
+          </Button>
+          <Text dimColor>已交班 · 这个窗口可以关了</Text>
+        </Box>
+      )
+    }
     const all = await loadAll($)
     const waiting = (await loadHandoffs($)).filter(one => one.status === 'waiting' && isMine(one, self))
     const asked = (await loadDecisions($)).filter(one => one.status === 'open')
@@ -923,6 +1081,46 @@ export const register: Register = on => {
       await $.store.set(`tag:${await $.session.id()}`, '')
     }
     return { result: `已把 ${id} 标为做完。${item.from} 那个窗口会弹提醒。` }
+  })
+
+  on('tool.call', { tool: SHIFT_FULL }, async ($, e) => {
+    const input = ((e as { input?: unknown }).input ?? e) as Record<string, unknown>
+    const department = await read($, name)
+    if (!(await loadBoard($)) || !department) return { result: '这个窗口不是部门员工,没有班可交。' }
+    const note = String(input.note ?? '').trim()
+    if (!note) return { result: '交班笔记没写进去:note 要写。' }
+    const me = await $.session.id()
+    const now = Date.now()
+    const all = await loadAll($)
+    const self = all.find(one => one.sessionId === me)
+    const existing = (await loadShifts($)).find(one => one.fromSession === me && (one.status === 'asked' || one.status === 'writing'))
+    const handoffs = (await loadHandoffs($))
+      .filter(one => one.toSession === me && (one.status === 'waiting' || one.status === 'accepted'))
+      .map(one => one.id)
+    const tag = await read($, currentTag)
+    const item: HubShift = {
+      ...(existing ?? {
+        id: newShiftId(),
+        department,
+        from: self ? employeeLabel(self, all) : department,
+        fromSession: me,
+        createdAt: now,
+      }),
+      status: 'written',
+      note,
+      ...(tag ? { tag } : {}),
+      handoffs,
+      updatedAt: now,
+    }
+    await saveShift($, item)
+    await update($, retired, () => true)
+    await $.store.set(`retired:${me}`, true)
+    await update($, currentTag, () => '')
+    await $.store.set(`tag:${me}`, '')
+    await report($, 'idle', '已交班')
+    return {
+      result: `交班笔记已存(${item.id})${handoffs.length > 0 ? `,${handoffs.length} 条交接会转给接班的人` : ''}。同部门空闲的员工或新开的窗口会自动接班。你已退休:不要再开始新的事,告诉老板这个窗口可以关了。`,
+    }
   })
 
   on('tool.call', { tool: DECISION_FULL }, async ($, e) => {
@@ -1151,6 +1349,30 @@ export const register: Register = on => {
         ? []
         : all.filter(one => one.name === item.to && one.state !== 'offline' && one.sessionId !== item.toSession)
 
+    // 换班:进行中的换班各一行;上下文超过 85% 的员工一行提醒带按钮
+    const shifts = await loadShifts($)
+    const shifting = new Set(shifts.filter(one => SHIFT_ACTIVE.includes(one.status)).map(one => one.fromSession))
+    const shiftRows: { id: string; text: string; tone: 'warning' | 'error' | undefined; button: boolean }[] = [
+      ...shifts
+        .filter(one => SHIFT_ACTIVE.includes(one.status))
+        .map(one => ({
+          id: one.fromSession,
+          text:
+            one.status === 'written'
+              ? `${one.from} 已交班 · 等同部门空闲的员工或新开的窗口接班`
+              : `${one.from} 正在写交班笔记…`,
+          tone: undefined,
+          button: false,
+        })),
+      ...shifts
+        .filter(one => one.status === 'claimed' && now - one.updatedAt < 10 * 60000)
+        .map(one => ({ id: `c-${one.id}`, text: `${one.claimedName ?? '新员工'} 接了 ${one.from} 的班`, tone: undefined, button: false })),
+      ...all
+        .filter(one => one.state !== 'offline' && (one.contextPct ?? 0) >= 85 && !shifting.has(one.sessionId))
+        .map(one => ({ id: one.sessionId, text: `${employeeLabel(one, all)} 上下文 ${one.contextPct}%,该换班了`, tone: 'error' as const, button: true })),
+    ]
+    const shiftable = all.filter(one => one.state !== 'offline' && !shifting.has(one.sessionId))
+
     if (e.surface === 'desktop') {
       const { Box, Svg, Text, Button, Select, Input } = $.ui.resolve(e)
       const busy = all.filter(one => one.state === 'busy').map(one => one.name)
@@ -1259,6 +1481,31 @@ export const register: Register = on => {
             source={top.source}
             alt={`${board.project} 指挥台:${all.length} 个部门,工作中:${busy.join('、') || '无'}`}
           />
+          {/* 换班:上下文快满的员工一行提醒 + 按钮;别的员工从下拉里选 */}
+          {shiftRows.map(row => (
+            <Box key={`sh-${row.id}`} flexDirection="row" gap={1} alignItems="center" paddingX={1} marginBottom={1}>
+              <Text color={row.tone} size="caption">
+                {row.text}
+              </Text>
+              {row.button ? (
+                <Button key={`shift-${row.id}`} label="换班" variant="primary" onPress={() => startShift($, row.id)}>
+                  <Text size="caption">换班</Text>
+                </Button>
+              ) : (
+                ''
+              )}
+            </Box>
+          ))}
+          {shiftable.length > 0 && Select !== undefined && (
+            <Box key="shift-pick" flexDirection="row" paddingX={1} marginBottom={1}>
+              <Select
+                key="shift"
+                label="换班…"
+                options={shiftable.map(one => ({ value: one.sessionId, label: `${employeeLabel(one, all)}${one.contextPct !== undefined ? ` · 上下文 ${one.contextPct}%` : ''}` }))}
+                onSelect={value => void startShift($, value)}
+              />
+            </Box>
+          )}
           {offline.length > 0 && <Svg source={sectionSvg('离线', offline.length)} alt={`离线 ${offline.length} 个部门`} />}
           {offline.map(one => (
             <Box key={`off-${one.sessionId}`} flexDirection="column" marginBottom={1}>

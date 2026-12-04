@@ -12,7 +12,7 @@ const PANE_PROPS = { title: 'proj 指挥台', isFocused: false, bodyColumns: 60,
 const COMPOSE = { model: 'claude-opus-5-5', promptModel: 'claude-opus-5-5', surfaces: ['desktop'], tools: [], outputStyle: null, traits: [] } as any
 const BAND = { hasSurvey: false, isWorking: false, maxRows: 2 } as any
 
-type Setup = { board?: boolean; departments?: Record<string, string>; usage?: unknown[]; root?: string }
+type Setup = { board?: boolean; departments?: Record<string, string>; usage?: unknown[]; root?: string; contextPct?: number }
 
 // 一个假的磁盘 + 引擎底层:session、env、额度、提示框、通知
 const setup = (on: any, options: Setup = {}) => {
@@ -27,7 +27,7 @@ const setup = (on: any, options: Setup = {}) => {
   on('session.id', () => ({ value: ME }))
   on('session.root', () => ({ value: options.root ?? ROOT }))
   on('session.repo', () => ({ value: { root: ROOT, remote: null, internal: false } }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: options.usage ?? [] } }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000, percent: options.contextPct }, rateLimits: options.usage ?? [] } }))
   on('fs.write', (_$: unknown, e: { path: string; text: string }) => {
     files.set(norm(e.path), e.text)
     return { value: undefined }
@@ -658,4 +658,58 @@ test('/hub-merge:代码部门2 并进代码部门,那个窗口变成代码部门
   expect(drawn).toContain('代码部门 · 员工2')
   expect(drawn).toContain('代码部门 · 员工1')
   await pane.unmount()
+})
+
+test('换班:上下文快满的员工卡片标红、按「换班」;旧窗口写交班笔记后退休,空闲的同事接班,交接和任务标签转过去', async ($, on) => {
+  const clock = mock.clock(on, { now: Date.now() })
+  const disk = setup(on, { departments: { 代码部门: '页面' } })
+  on('prompt.compose', () => ({ sections: [{ id: 'base', text: 'base', scope: 'shared' }] }) as any)
+  disk.status('sess-c1', { name: '代码部门', seat: 1, contextPct: 91, taskTag: '任务 · 官网' })
+  disk.handoff('H-a', { to: '代码部门', toSession: 'sess-c1', assigned: true, status: 'accepted', taskTag: '任务 · 官网' })
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as any)
+  await $.command.run({ command: 'hub-name', args: '代码部门' } as any)
+
+  const pane = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'Pane', requestId: 'team-hub', props: PANE_PROPS })
+  expect(svgOf(await pane.drawn())).toContain('上下文 91%')
+  expect(await pane.find({ text: '代码部门 · 员工1 上下文 91%,该换班了' })).toBeDefined()
+  await pane.press({ key: 'shift-sess-c1' } as any)
+  await pane.unmount()
+  const shiftPath = [...disk.files.keys()].find(p => p.startsWith(`${BOARD}/shifts/`)) ?? ''
+  expect(JSON.parse(disk.files.get(shiftPath) ?? '{}')).toMatchObject({ status: 'asked', fromSession: 'sess-c1', from: '代码部门 · 员工1' })
+
+  // 员工1 的窗口写好笔记、退休了
+  disk.files.set(shiftPath, JSON.stringify({ ...JSON.parse(disk.files.get(shiftPath) ?? '{}'), status: 'written', note: '做到第 3 步,卡片还没提交', tag: '任务 · 官网', handoffs: ['H-a'] }))
+  disk.status('sess-c1', { name: '代码部门', seat: 1, retired: true })
+  await clock.advance(5000)
+  expect(disk.queued('H-a')).toMatchObject({ toSession: ME, status: 'accepted' })
+  expect(JSON.parse(disk.files.get(shiftPath) ?? '{}')).toMatchObject({ status: 'claimed', claimedBy: ME })
+  expect(disk.toasts.some(t => t.startsWith('你接了 代码部门 · 员工1 的班:交班笔记和 1 条交接转给你了'))).toBe(true)
+  const section = ((await $.prompt.compose(COMPOSE)) as any).sections.find((one: any) => one.id === 'team-hub').text
+  expect(section).toContain('你接了「代码部门 · 员工1」的班')
+  expect(section).toContain('做到第 3 步,卡片还没提交')
+  expect(section).toContain('H-a:SQL 数据部门 交来的「标题 H-a」(任务「任务 · 官网」)')
+  await $.tool.call({ tool: 'Read', file_path: 'a.py' } as any)
+  expect(disk.mine()).toMatchObject({ taskTag: '任务 · 官网', seat: 2 })
+})
+
+test('换班(旧窗口这边):老板按了换班就送指令写笔记;shift_note 存笔记、退休,输入框上方写可以关了', async ($, on) => {
+  const clock = mock.clock(on, { now: Date.now() })
+  const disk = setup(on, { departments: { 代码部门: '页面' }, contextPct: 88 })
+  on('prompt.compose', () => ({ sections: [{ id: 'base', text: 'base', scope: 'shared' }] }) as any)
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as any)
+  await $.command.run({ command: 'hub-name', args: '代码部门' } as any)
+  expect(disk.mine().contextPct).toBe(88)
+  disk.handoff('H-b', { to: '代码部门', toSession: ME, assigned: true, status: 'accepted' })
+  disk.files.set(`${BOARD}/shifts/S-1.json`, JSON.stringify({ id: 'S-1', department: '代码部门', from: '代码部门', fromSession: ME, status: 'asked', createdAt: Date.now(), updatedAt: Date.now() }))
+  await clock.advance(5000)
+  expect(disk.prompts.at(-1)).toContain('【换班】')
+  const out = await $.tool.call({ tool: 'mcp__team-hub__shift_note', note: '交班笔记内容' } as any)
+  expect(JSON.stringify(out)).toContain('1 条交接会转给接班的人')
+  expect(JSON.parse(disk.files.get(`${BOARD}/shifts/S-1.json`) ?? '{}')).toMatchObject({ status: 'written', note: '交班笔记内容', handoffs: ['H-b'] })
+  expect(disk.mine().retired).toBe(true)
+  const band = await $.ui.mount({ plugin: 'team-hub', surface: 'desktop', component: 'AbovePrompt', props: BAND })
+  expect(await band.find({ text: '已交班 · 这个窗口可以关了' })).toBeDefined()
+  await band.unmount()
+  const section = ((await $.prompt.compose(COMPOSE)) as any).sections.find((one: any) => one.id === 'team-hub').text
+  expect(section).toContain('已经交班')
 })

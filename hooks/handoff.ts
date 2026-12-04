@@ -39,6 +39,36 @@ export const HANDOFF_DONE_SPEC = {
   },
 } as const
 
+export const SHIFT_TOOL = 'shift_note'
+
+export const SHIFT_SPEC = {
+  name: SHIFT_TOOL,
+  isDeferred: false,
+  description: [
+    '换班:老板让你交班时(上下文快满了,由同部门另一个员工接手),用这个写交班笔记。',
+    '写完你就退休:不再接新交接,手上没做完的交接会转给接班的人。笔记要能独立看懂,接班的人只看得到这份笔记。',
+  ].join(''),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      note: {
+        type: 'string',
+        description:
+          '交班笔记,Markdown:1 正在做什么、做到哪;2 手上的交接(编号)各自进度;3 没提交 / 没核验的改动;4 踩过的坑、要守的规矩;5 相关文件和函数',
+      },
+    },
+    required: ['note'],
+  },
+} as const
+
+export const shiftPrompt = () =>
+  [
+    '【换班】老板让你交班:你的上下文快满了,接下来由同部门的另一个员工接手。',
+    '现在不要再开始新的事。马上调用 shift_note 写一份交班笔记(接班的人只看得到这份笔记):',
+    '1 正在做什么、做到哪;2 手上的交接(编号)各自进度;3 没提交 / 没核验的改动;4 踩过的坑、要守的规矩;5 相关文件和函数。',
+    '写完就停,跟老板说一句「已交班,这个窗口可以关了」。',
+  ].join('\n')
+
 const pad = (n: number) => String(n).padStart(2, '0')
 const newId = () => {
   const d = new Date()
@@ -214,7 +244,15 @@ export const rulesText = (
   duties: Record<string, string>,
   open: OpenHandoff[] = [],
   asked: { id: string; question: string }[] = [],
+  shifts: { from: string; note: string }[] = [],
+  retired = false,
 ) => {
+  if (retired) {
+    return [
+      `# ${project} 指挥台`,
+      `你是「${me}」的一名员工,已经交班(写过交班笔记)。不要再开始新的事,也不要再接交接;老板问起就说这个窗口可以关了。`,
+    ].join('\n')
+  }
   const list = Object.entries(duties)
     .map(([name, duty]) => `- ${name}${name === me ? '(就是你)' : ''}:${duty || '(没写分工)'}`)
     .join('\n')
@@ -227,6 +265,14 @@ export const rulesText = (
     '- 三步以上的任务先用 TodoWrite 列步骤清单,做一步勾一步 —— 指挥台的进度条和剩余时间靠它估。',
     '- 「做完」分层说:本地改好 / 测试通过 / 已提交 / 已推送 / 已部署是不同的事,分开讲;没做的照实说没做,不说「应该已经」。',
     '- 需要老板拍板才做得下去时(几个方案选一个、要不要做、怎么取舍),用 ask_decision 登记到「等你决定」,然后停下来等;老板在聊天里直接回答了,就用 close_decision 把它拿掉。',
+    '- 老板让你换班(上下文快满了)时,用 shift_note 写交班笔记,写完就停。',
+    ...shifts.map(one =>
+      [
+        `## 你接了「${one.from}」的班,这是他的交班笔记:`,
+        one.note,
+        '老板说「继续」时照这份笔记接着做;转给你的交接在下面「你手上还没完成的交接」里。',
+      ].join('\n'),
+    ),
     openList(open),
     asked.length === 0
       ? ''
@@ -333,6 +379,12 @@ export const DECISION_CLOSE_SPEC = {
     required: ['id'],
   },
 } as const
+
+export const newShiftId = () => {
+  const d = new Date()
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`
+  return `S-${stamp}-${Math.random().toString(36).slice(2, 6)}`
+}
 
 export const newDecisionId = () => {
   const d = new Date()

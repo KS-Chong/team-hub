@@ -110,7 +110,14 @@ const secondLine = (one: HubStatus, duty?: string) =>
 const card = (one: HubStatus, y: number, index: number, isMe: boolean, ago: string, elapsed: string, duty?: string, w = W, label = one.name) => {
   const off = one.state === 'offline'
   const height = cardHeight(duty)
-  const name = fit(label, 15, w - 68 - 96 - (isMe ? 54 : 0))
+  // 状态胶囊左边:上下文用了多少,70% 起琥珀、85% 起红
+  const pillWidth = 26 + measure(STATE_LABEL[one.state], 12)
+  const ctx = !off && one.contextPct !== undefined ? `上下文 ${one.contextPct}%` : ''
+  const ctxColor = (one.contextPct ?? 0) >= 85 ? C.red : (one.contextPct ?? 0) >= 70 ? C.warning : C.subtle
+  const ctxText = ctx
+    ? `<text x="${w - 16 - pillWidth - 8}" y="${y + 30}" font-size="11" font-weight="${ctxColor === C.subtle ? 400 : 600}" fill="${ctxColor}" text-anchor="end">${ctx}</text>`
+    : ''
+  const name = fit(label, 15, w - 68 - 96 - (isMe ? 54 : 0) - (ctx ? measure(ctx, 11) + 8 : 0))
   const nameEnd = 68 + measure(name, 15)
   const right = cornerText(one, ago)
   const busyLine = one.state === 'busy' && one.since ? `${elapsed} · ` : ''
@@ -135,6 +142,7 @@ const card = (one: HubStatus, y: number, index: number, isMe: boolean, ago: stri
 <text x="68" y="${y + 31}" font-size="15" font-weight="600" fill="${C.text}">${esc(name)}</text>
 ${me}
 ${pill(w - 16, y + 15, one.state)}
+${ctxText}
 ${dutyLine}
 <text x="68" y="${actionY}" font-size="13" fill="${one.last ? C.muted : C.subtle}">${esc(last)}</text>
 <text x="${w - 16}" y="${actionY}" font-size="12" font-weight="${one.state === 'busy' ? 600 : 400}" fill="${one.state !== 'busy' ? C.subtle : estimate(one, Date.now())?.isOver ? C.warning : C.positive}" text-anchor="end">${esc(right)}</text>
